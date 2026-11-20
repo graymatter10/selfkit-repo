@@ -1528,6 +1528,7 @@ impl Sim {
 
     fn resolve(&mut self, i: usize, store: &str, c: &selfkit_core::store::Conflict) {
         let pick = self.rng.below(10);
+        let mut chosen: Option<Choice> = None;
         let choice_s = if pick < 4 || (self.devs[i].pc && pick < 5) { "keep-a" } else if pick < 8 || self.devs[i].pc { "keep-b" } else { "merge" };
         self.o.who = self.devs[i].name.clone();
         tick();
@@ -1557,9 +1558,39 @@ impl Sim {
                 }
             };
             self.devs[i].sync_of(store).resolve(store, &c.local.id, &choice).unwrap();
+            chosen = Some(choice);
         }
         after_op();
         let rec = self.devs[i].st(store).get(&c.local.id).unwrap().unwrap();
+        // The result must be what the user picked.
+        let want: Option<(Value, bool)> = match &chosen {
+            Some(Choice::KeepA) => Some((c.local.data.clone(), c.local.deleted)),
+            Some(Choice::KeepB) => Some((c.remote.data.clone(), c.remote.deleted)),
+            Some(Choice::Merge { fields, lines }) if lines.is_empty() => {
+                let mut v = c.local.data.clone();
+                for (k, side) in fields {
+                    if side == "b" {
+                        match c.remote.data.get(k) {
+                            Some(x) => v[k.as_str()] = x.clone(),
+                            None => {
+                                if let Some(o) = v.as_object_mut() {
+                                    o.remove(k);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some((v, false))
+            }
+            _ => None,
+        };
+        if let Some((wd, wdel)) = want
+            && (rec.data != wd || rec.deleted != wdel)
+        {
+            let (coll, id) = (c.local.collection.clone(), c.local.id.clone());
+            let note = format!("device {} choice {:?}; local {} remote {}", self.devs[i].name, chosen, short(&c.local.data), short(&c.remote.data));
+            self.finding("conflict resolution result is not what the user picked", store, &coll, &id, "", format!("del={wdel} {}", short(&wd)), format!("del={} {}", rec.deleted, short(&rec.data)), note);
+        }
         if !self.devs[i].new_build {
             self.devs[i].st(store).conn().execute("UPDATE records SET fclock='{}' WHERE id=?", [&rec.id]).unwrap();
         }
