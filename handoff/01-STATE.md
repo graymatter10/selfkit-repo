@@ -11,7 +11,7 @@ because its CI is not green (see "Release blocker").
 | Branch | What | State |
 |---|---|---|
 | `master` | last released-to-master state (Nov 20 fixes + dev scripts + decisions) | green |
-| `release/2026-11` | **release candidate**: master + all fixer batches (a1…a14) + final core/UI fixes + Windows installers + release notes + this handoff | compile fixed + `cargo check` clean locally; full CI round started on `test/sync-release-2` |
+| `release/2026-11` | **release candidate**: master + all fixer batches (a1…a14) + final core/UI fixes + Windows installers + release notes + this handoff | compile fixed; ci PASSED on `test/sync-release-2`; sync-e2e/linux/windows were running at handoff |
 | `claude/chrono-web-categories-853aea` | NEW FEATURE, not in the release: Chrono "Websites" tab + time-based category rules (apps and sites), help text, tests, release-notes draft. Needs the user's screenshot approval before merging | CI green on its own |
 | `claude/longrun-sim-56eed2` | Multi-year sync simulation test (`selfkit-appsync/tests/longrun.rs`, 30 d / 1 y / 3 y jobs in `sync-e2e.yml` on `test/sync-longrun-*` branches) | 30 d + 1 y passed earlier; 3 y not finished |
 
@@ -22,7 +22,9 @@ last CI round of the release candidate, is kept until it's read).
 CI run on `release/2026-11` (Nov 30) failed in every workflow with exit 101 (Rust compile).
 1. Found locally: `selfkit-core/src/conflict.rs` `null_eq` — closure lifetime error
    ("lifetime may not live long enough"). Fixed in the release branch by using a named fn.
-2. After that fix `cargo check --workspace --tests` is clean locally. The final fixes were written without
+2. After that fix `cargo check --workspace --tests` is clean locally, and on `test/sync-release-2` the **ci workflow
+   PASSED** (all Rust unit tests, frontends, extension tests; run 46442956509, Nov 30). sync-e2e (46442956080),
+   linux (46442956087) and windows (46442956085) were still running at handoff — check them first. The final fixes were written without
    compiling and merged with 8 conflicting Rust files, so TESTS may still fail at runtime: read the CI round on
    `test/sync-release-2` (`gh run list --branch test/sync-release-2`, `gh run view <id> --log-failed`), fix,
    push again to `test/sync-release-<n+1>`.
@@ -39,3 +41,7 @@ CI run on `release/2026-11` (Nov 30) failed in every workflow with exit 101 (Rus
 - `docs/KNOWN-ISSUES.md` (plain-language known limits shipped with this release) — on `release/2026-11`.
 - `docs/DECISIONS.md` newest entries (signing, thermal guard, sync merge rules, release guard).
 - `docs/bugs-fixed.md` on the fixer branches: every bug id → fix → files.
+
+## Tools
+- `gh` CLI is logged in again (account with `repo` scope) as of Nov 30. If it fails with 401, the user runs `gh auth login -h github.com`.
+- The user decided to leave the actual release (tag, sign APKs, publish) to the next assistant.

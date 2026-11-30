@@ -4,7 +4,7 @@
 - FIXED (Nov 30): `selfkit-core/src/conflict.rs` `null_eq` closure lifetime error.
 - After that fix, `cargo check --workspace --tests` passes locally (Nov 30). The full CI round (tests, sync-e2e,
   Linux and Windows packages) on the fixed branch is the next step: branch `test/sync-release-2` was pushed for it —
-  check its result first (`gh run list --branch test/sync-release-2`); fix any test failures there.
+  check its result first (`gh run list --branch test/sync-release-2`): ci already PASSED; read sync-e2e, linux and windows, fix any failures there.
 
 ## Known limits shipped with this release
 Plain-language list for users: `docs/KNOWN-ISSUES.md` on `release/2026-11`. Main ones:
