@@ -334,6 +334,10 @@ fn close_capture(app: AppHandle) {
 /// Test hook for screenshots/automation: DUSK_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
+    // Release builds ignore it: a variable left from testing must not drive the app (C110).
+    if selfkit_appsync::release_build() {
+        return None;
+    }
     std::env::var("DUSK_DEMO").ok()
 }
 
