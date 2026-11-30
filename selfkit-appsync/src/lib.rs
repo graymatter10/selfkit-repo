@@ -599,11 +599,7 @@ impl AppSync {
         if s.owner == SyncOwner::Agent
             && let Ok(v) = agent::status().await
         {
-            let a = &v["status"];
-            status.last_transport = Some(Transport::Agent);
-            status.last_ok_at = a["last_sync_ok_at"].as_i64().or(status.last_ok_at);
-            status.last_attempt_at = a["last_sync_at"].as_i64().or(status.last_attempt_at);
-            status.last_error = a["last_sync_error"].as_str().map(|e| explain(&Error::Remote(e.into())));
+            agent_status_into(&mut status, &v);
         }
         status.headline = if s.enabled { headline(&status, now) } else { "Sync is off".into() };
         Ok(status)
@@ -851,6 +847,41 @@ impl AppSync {
     }
 }
 
+/// Owner = agent: the agent's passes (server and LAN) replace this app's own pass state,
+/// which is old or failed when the agent does the syncing (S-8/C117: the page said "Not
+/// synced" while the agent had just synced with the phone over LAN). Only when the agent
+/// reports nothing at all does the app's own state stay.
+fn agent_status_into(status: &mut SyncStatus, v: &serde_json::Value) {
+    let a = &v["status"];
+    let lan = v["lan"]["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["last_sync"].as_i64()?, p["name"].as_str().unwrap_or_default().to_string())))
+        .max_by_key(|x| x.0);
+    let (attempt, ok) = (a["last_sync_at"].as_i64(), a["last_sync_ok_at"].as_i64());
+    if attempt.is_none() && ok.is_none() && lan.is_none() {
+        status.last_transport = Some(Transport::Agent);
+        return;
+    }
+    status.last_transport = Some(Transport::Agent);
+    status.last_peers = vec![];
+    status.last_attempt_at = attempt;
+    status.last_ok_at = ok;
+    status.last_error = a["last_sync_error"].as_str().map(|e| explain(&Error::Remote(e.into())));
+    if let Some((t, name)) = lan
+        && ok.is_none_or(|o| t > o)
+    {
+        status.last_transport = Some(Transport::Lan);
+        status.last_peers = if name.is_empty() { vec![] } else { vec![name] };
+        status.last_ok_at = Some(t);
+        if attempt.is_none_or(|x| x <= t) {
+            status.last_attempt_at = Some(t);
+            status.last_error = None;
+        }
+    }
+}
+
 fn headline(s: &SyncStatus, now: i64) -> String {
     if s.running {
         return "Syncing…".into();
@@ -926,6 +957,28 @@ mod tests {
         assert_ne!(k.as_bytes(), test_data_key().as_bytes());
         s.lock().unwrap();
         assert!(s.data_key().unwrap().is_none(), "locked device must not fall back to the public key");
+    }
+
+    #[tokio::test]
+    async fn agent_lan_sync_shows_in_the_headline() {
+        // S-8/C117: owner agent, the app's own last pass failed, the agent synced with the
+        // phone over LAN a moment ago (no server) → "Synced locally with OPPO …".
+        let d = tempfile::tempdir().unwrap();
+        let s = AppSync::new(AppSyncConfig::new("agenda", d.path(), Arc::new(secrets::MemorySecrets::default()))).unwrap();
+        let mut st = s.status().await.unwrap();
+        let now = time::now_ms();
+        st.last_attempt_at = Some(now - 600_000);
+        st.last_ok_at = None;
+        st.last_error = Some("Can't reach the server".into());
+        let v = serde_json::json!({"status": {"last_sync_at": null, "last_sync_ok_at": null},
+            "lan": {"peers": [{"name": "OPPO CPH2565", "last_sync": now - 5_000}, {"name": "Old", "last_sync": now - 900_000}]}});
+        agent_status_into(&mut st, &v);
+        assert_eq!(headline(&st, now), "Synced locally with OPPO CPH2565 · just now");
+        // A newer failed server pass by the agent still shows.
+        let v = serde_json::json!({"status": {"last_sync_at": now - 1_000, "last_sync_ok_at": now - 3_600_000, "last_sync_error": "connection refused"},
+            "lan": {"peers": [{"name": "OPPO", "last_sync": now - 5_000}]}});
+        agent_status_into(&mut st, &v);
+        assert!(headline(&st, now).starts_with("Not synced") || headline(&st, now).starts_with("Waiting"), "{}", headline(&st, now));
     }
 
     #[test]
