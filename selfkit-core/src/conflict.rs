@@ -50,8 +50,10 @@ pub(crate) fn opt_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
 /// `opt_eq` where a missing field and `null` count as the same (editors send `null`
 /// for "no value").
 fn null_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
-    let n = |v: Option<&Value>| v.filter(|v| !v.is_null());
-    opt_eq(n(a), n(b))
+    fn non_null(v: Option<&Value>) -> Option<&Value> {
+        v.filter(|v| !v.is_null())
+    }
+    opt_eq(non_null(a), non_null(b))
 }
 
 /// Fields of an editor's patch the user actually changed: drops every entry whose value
