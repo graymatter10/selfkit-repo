@@ -650,6 +650,7 @@ impl Store {
                 if l.ver() != remote.ver() {
                     self.merge_hist(&l, remote)?;
                 }
+                self.clear_superseded_conflict(remote)?;
                 self.conn.execute(
                     "UPDATE records SET base_rev=?2, dirty=?3 WHERE id=?1",
                     params![l.id, rev, still_dirty as i64],
@@ -681,9 +682,14 @@ impl Store {
                 self.write_foreign(inc, true, 0)?;
                 Ok(Applied::Inserted)
             }
-            Some((l, _, _)) if l.ver() == inc.ver() || l.hist.contains(&inc.ver()) => Ok(Applied::Unchanged),
+            Some((l, _, _)) if l.ver() == inc.ver() || l.hist.contains(&inc.ver()) => {
+                // Already have it; a conflict it settles (it holds the other side) is moot.
+                self.clear_superseded_conflict(inc)?;
+                Ok(Applied::Unchanged)
+            }
             Some((l, _, _)) if l.same_content(inc) => {
                 self.merge_hist(&l, inc)?;
+                self.clear_superseded_conflict(inc)?;
                 Ok(Applied::Unchanged)
             }
             Some((l, _, base)) if inc.hist.contains(&l.ver()) => {
@@ -740,11 +746,8 @@ impl Store {
     }
 
     pub fn resolve_conflict(&self, id: &str, how: Resolution) -> Result<()> {
-        let (remote_json, remote_rev, source): (String, i64, String) = self.conn.query_row(
-            "SELECT remote, remote_rev, source FROM conflicts WHERE id=?",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (remote_json, remote_rev): (String, i64) =
+            self.conn.query_row("SELECT remote, remote_rev FROM conflicts WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let remote: Record = serde_json::from_str(&remote_json)?;
         let local = self.get(id)?.ok_or_else(|| Error::NotFound(id.into()))?;
         // Field clocks of the result: the winning side's, edits made here now are "now".
@@ -787,8 +790,11 @@ impl Store {
         db.execute("UPDATE records SET hist = sk_hist_push(hist, ?2) WHERE id=?1", params![id, remote.ver()])?;
         match how {
             Resolution::KeepRemote => {
-                // A peer's version isn't on the server yet, so it must be pushed.
-                let dirty = source == "peer";
+                // The other side's content as a new version by this device, whose history
+                // holds both sides: the other device (which may have the same conflict
+                // open) fast-forwards to it and its conflict clears. Kept under the other
+                // device's version id, the LAN echo filter never sent it back and a server
+                // copy wasn't pushed, so that device kept asking (S-10/C115).
                 let mut hist: Vec<String> = remote.hist.clone();
                 let local_hist: String = db.query_row("SELECT hist FROM records WHERE id=?", [id], |r| r.get(0))?;
                 for v in serde_json::from_str::<Vec<String>>(&local_hist).unwrap_or_default() {
@@ -797,11 +803,14 @@ impl Store {
                     }
                 }
                 let hist = hist_push(&serde_json::to_string(&hist)?, &remote.ver());
+                // The trigger keeps an explicitly set history, so add the new version here.
+                let at = now.max(remote.updated_at.max(local.updated_at) + 1);
+                let hist = hist_push(&hist, &format!("{at}:{}", self.device_id));
                 db.execute(
                     "UPDATE records SET collection=?2, data=?3, updated_at=?4, tz_offset=?5, device_id=?6, deleted=?7,
-                     dirty=?8, base_rev=?9, hist=?10 WHERE id=?1",
-                    params![id, remote.collection, remote.data.to_string(), remote.updated_at, remote.tz_offset,
-                        remote.device_id, remote.deleted as i64, dirty as i64, remote_rev, hist],
+                     dirty=1, base_rev=?8, hist=?9 WHERE id=?1",
+                    params![id, remote.collection, remote.data.to_string(), at, remote.tz_offset,
+                        self.device_id, remote.deleted as i64, remote_rev, hist],
                 )?;
             }
             Resolution::KeepLocal => {
@@ -1142,5 +1151,62 @@ mod tests {
         let (m1, foreign, _) = pc.watch_mark(m0, "PC").unwrap();
         assert!(foreign && m1 > m0);
         assert!(!pc.watch_mark(m1, "PC").unwrap().1);
+    }
+
+    #[test]
+    fn keep_b_clears_the_conflict_on_the_other_device() {
+        // S-10/C115: same notes line edited on PC and phone; the PC keeps the phone's
+        // version. The result is a new version by the PC (so the LAN echo filter sends it
+        // to the phone) whose history holds both sides; the phone's conflict clears.
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let phone = Store::open_in_memory("agenda", "PH", &[]).unwrap();
+        let r0 = pc.put("tasks", None, &json!({"notes": "a\nbeta line"})).unwrap();
+        phone.apply_peer(&r0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let xc = pc.put("tasks", Some(&r0.id), &json!({"notes": "a\nbeta line C3"})).unwrap();
+        let xp = phone.put("tasks", Some(&r0.id), &json!({"notes": "a\nbeta line P3"})).unwrap();
+        assert_eq!(pc.apply_peer(&xp).unwrap(), Applied::Conflict);
+        assert_eq!(phone.apply_peer(&xc).unwrap(), Applied::Conflict);
+        pc.resolve_conflict(&r0.id, Resolution::KeepRemote).unwrap();
+        let kept = pc.get(&r0.id).unwrap().unwrap();
+        assert_eq!((kept.data.clone(), kept.device_id.as_str()), (xp.data.clone(), "PC"));
+        assert!(kept.hist.contains(&xp.ver()) && kept.hist.contains(&xc.ver()));
+        assert!(pc.dirty(10).unwrap().iter().any(|(r, _)| r.id == r0.id), "the resolution must travel");
+        // Same content as the phone's own version: histories merge, the conflict clears.
+        assert_eq!(phone.apply_peer(&kept).unwrap(), Applied::Unchanged);
+        assert!(phone.conflicts().unwrap().is_empty());
+        assert_eq!(phone.get(&r0.id).unwrap().unwrap().data, xp.data);
+
+        // Delete on the PC vs edit on the phone; the phone keeps the PC's delete.
+        let r1 = pc.put("tasks", None, &json!({"t": 1})).unwrap();
+        phone.apply_peer(&r1).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pc.delete(&r1.id).unwrap();
+        let del = pc.get(&r1.id).unwrap().unwrap();
+        let ed = phone.put("tasks", Some(&r1.id), &json!({"t": 2})).unwrap();
+        assert_eq!(phone.apply_peer(&del).unwrap(), Applied::Conflict);
+        assert_eq!(pc.apply_peer(&ed).unwrap(), Applied::Conflict);
+        phone.resolve_conflict(&r1.id, Resolution::KeepRemote).unwrap();
+        let kept = phone.get(&r1.id).unwrap().unwrap();
+        assert!(kept.deleted && kept.device_id == "PH");
+        assert_eq!(pc.apply_peer(&kept).unwrap(), Applied::Unchanged);
+        assert!(pc.conflicts().unwrap().is_empty());
+        assert!(pc.get(&r1.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn same_version_arriving_clears_a_settled_conflict() {
+        // An incoming copy we already have (or with the same content) that holds the other
+        // side of an open conflict settles it (C115).
+        let a = store();
+        let r = a.put("tasks", None, &json!({"t": "x\nv0"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let la = a.put("tasks", Some(&r.id), &json!({"t": "x\nA"})).unwrap();
+        let other = edit(&r, "B", json!({"t": "x\nB"}), 1);
+        assert_eq!(a.apply_peer(&other).unwrap(), Applied::Conflict);
+        let mut same = edit(&la, "C", json!({"t": "x\nA"}), 5);
+        same.hist.insert(0, other.ver());
+        assert_eq!(a.apply_peer(&same).unwrap(), Applied::Unchanged);
+        assert!(a.conflicts().unwrap().is_empty());
     }
 }

@@ -1,5 +1,8 @@
 # Decisions (newest first)
 
+## 2026-11-30 — Keep B is a new local version (S-10/C115)
+"Keep B" writes the other device's content under a new version id of this device (updated_at now, history holding both sides, dirty) instead of adopting the other device's version id. Reason: a record carrying the asking peer's version id is never sent back over LAN (echo filter, S-4) and wasn't pushed after a server conflict, so the other device never learned the conflict was settled. Cost: one extra version with unchanged content per Keep B.
+
 ## 2026-11-30 — Editors save only what the user changed (S-7/C114)
 An editor's save carries the record as the editor loaded it; the backend writes only the fields that differ from it over the stored copy. Reason: a desktop form opened before the agent pulled a phone edit wrote the whole stale record with fresh field clocks, silently reverting the phone's edit everywhere. Not chosen: refusing a save when the stored version is newer (the user would lose their typing) or comparing versions only (no copy of the old data to diff against). Desktop apps also poll their DBs every 3 s (read-only, indexed `lseq`) for records written by another device and emit `data-changed`; not chosen: an IPC event from the agent (the LAN server in core has no per-app hook, and a DB check also covers any other writer).
 
