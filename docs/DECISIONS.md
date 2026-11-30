@@ -1,5 +1,9 @@
 # Decisions (newest first)
 
+## 2026-11-30 — Release signing keeps the phones' key
+- Android APKs for this release are signed with the same key the user's phones already trust (the laptop's debug keystore, used by dev/ci-apk.sh): CI builds them unsigned, the lead signs them locally and attaches them to the GitHub release. Reason: a new release key would make Android refuse to upgrade the installed apps, and uninstalling deletes their data. Moving to a dedicated release key later needs a data-preserving path (export/import via encrypted sync or bundles) and is planned separately.
+
+
 ## 2026-11-21 — Thermal guard: pause and auto-resume
 - User rule: CPU >= 70 °C for 2 min → pause all build/test work (SIGSTOP); below 60 °C for 1 min → resume automatically. Replaces the soft throttle (68 °C cycles), the 40 s stop-builds stage and the power-off. Reason: the soft stage froze test apps for minutes while the laptop idled at 56–61 °C, and killing builds/powering off lost work; pausing loses nothing. Chromium is no longer in the pause list (the user's own browser).
 
