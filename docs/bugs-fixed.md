@@ -171,6 +171,25 @@ Fixes for bugs logged in `docs/bugs-linux.md` (L*), `docs/bugs-phone.md` (P*, le
 | L2-12 / C61 | Hisab and Reflect (Today tile, budget streak, reviews): budget remaining and the home budget bar count only spending in budgeted categories (`budget_spent`) | `apps/hisab/src-tauri/src/stats.rs`, `Summary.svelte`, `api.ts`, `apps/reflect/src-tauri/src/{sources,model}.rs` | Linux |
 | L2-11 / C60 | goal progress clamped to 0–100 %; goal "Take out" can't exceed what is saved (Rust normalize + sheet check) | `apps/hisab/src-tauri/src/model.rs`, `GoalSheet.svelte` | Linux |
 
+## Final UI fixes (2026-11-30, branch claude/final-fix-ui-978464, not built or run locally — CI checks)
+| Bug | Fix | Files | Verify on |
+|---|---|---|---|
+| L3-13 | "not in front" cleared by any reply without a boolean `browser_foreground` and by a failed delivery | `extension/background.js` | Firefox + agent stopped |
+| L3-14 | popup port; WINDOW_ID_NONE acted on after 400 ms, ignored while the popup is open, undone if the popup connects just after; card shows the site ("Tracking starts in a moment") | `extension/background.js`, `popup.js` | Chromium, open popup |
+| L3-15 | native host matches whole app ids (+ `-channel`, flatpak ids), not substrings ("chrono" ≠ Chrome) | `selfkit-agent/src/native_host.rs` | cargo test native_host |
+| L3-12b | `settings_save` stamps `created` for new goal ids from the backend's logical today | `apps/chrono/src-tauri/src/lib.rs` | Chrono goal added after midnight |
+| C108 | release.yml: unsigned → `*-unsigned.apk` + summary/notes warning, no failure; `--ks-pass env:`; optional `ANDROID_CERT_SHA256` | `.github/workflows/release.yml`, `docs/release.md` | release dry run |
+| C109 | `selfkit-appsync/build.rs` rerun-if-env-changed; `tests/release_guard.rs` run before release builds | workflows android/linux/windows | release dry run |
+| C110 | `*_DEMO` hooks return nothing in release builds | `apps/*/src-tauri/src/lib.rs` | — |
+| L1-real-1 | Dusk: before 05:00, "Dusk open" alone doesn't end a night → ongoing; ongoing nights' cache rows removed | `apps/dusk/src-tauri/src/{model,data}.rs` | cargo test dusk |
+| L1-real-2 | Focus % = Work+Study ÷ all screen time | `apps/chrono/src-tauri/src/categories.rs` | cargo test chrono |
+| L2-32 / L2-33 | History: 200 rows at a time (+ on scroll / Show more); search says it's limited to the period, "Search all dates" | `apps/hisab/src/components/History.svelte` | 5k-entry import |
+| C111 / C112 / L2-36 | ISO currency list in Rust (save + CSV row error); hand-mapped unknown type = error row; PDF hint without "(L15)" | `apps/hisab/src-tauri/src/{model,csvimport}.rs`, `ExportSheet.svelte` | cargo test hisab |
+| L2-34 / L1-real-7 | "Importing N entries…", "Undoing…"; daily average from the first entry day | `ImportSheet.svelte`, `stats.rs`, `Insights.svelte` | Linux |
+| C118 | conflict screen `format` prop; Agenda severity/reminder/repeat/dates in words | `ui/src/sync/Conflicts.svelte`, `apps/agenda/src/components/SyncPage.svelte` | Agenda conflict |
+| L1-real-5 | bed/wake axis grows to the next 3-hour line after 11:00 | `apps/dusk/src/components/RangeChart.svelte` | Linux |
+| rest | listed for users in `docs/KNOWN-ISSUES.md` (L1-real-3/4/6, L2-35, L2-37, L4-a11y-*) | — | — |
+
 ## Still open (not started yet, 2026-11-21 ~01:30)
 C23, C28, C29, C46/L4-10, C47/L4-11, C48/L2-7, C50/C51/L4-12, L4-13, L3-1..5, L15 (Bangla in PDF needs an embedded font), P11, P13, P14 (perf), P15–P20 (Chrono), and anything logged after C51/P20/L16.
 
