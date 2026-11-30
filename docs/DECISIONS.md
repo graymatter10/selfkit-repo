@@ -1,5 +1,9 @@
 # Decisions (newest first)
 
+## 2026-11-30 — Release workflow: unsigned APKs are named and flagged, not a failure (C108); release guard test (C109)
+- Missing signing secrets don't fail the release: the APKs are uploaded as `*-arm64-unsigned.apk`, with a warning in the job summary and in the draft notes. Reason: the lead signs locally with the phones' key (entry "Release signing keeps the phones' key"), so a failing run would only block the other installers. An unsigned APK never gets the signed name; the keystore password goes to apksigner via `env:`; optional `ANDROID_CERT_SHA256` makes the job fail on any other signing key.
+- `selfkit-appsync/build.rs` (`rerun-if-env-changed=SELFKIT_RELEASE`) plus a `release_guard` integration test run first in every release build. Not chosen: `--no-default-features` for release builds — the Tauri CLI cargo pass-through on Android is untested and the env gate already covers the test features.
+
 ## 2026-11-21 — Field merge: maps key by key (R-4); "filled wins" only for records created on both devices (R-5)
 A map field changed on two devices keeps both sides' keys (newer value per shared key), like lists by item id; removed keys can come back (accepted, same as lists; no per-key clocks). An emptied field on a record with shared history is a deliberate change, so the newer clock wins; "filled wins" stays for the same record created independently on two devices (seeded defaults, settings).
 
