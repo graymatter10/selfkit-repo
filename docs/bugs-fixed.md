@@ -14,6 +14,9 @@ Fixes for bugs logged in `docs/bugs-linux.md` (L*), `docs/bugs-phone.md` (P*, le
 | C111 | Hisab `model::currency()` accepts only active ISO 4217 codes (`ISO_4217`) or the main currency, so CSV rows/older entries with "TKA"/"UDS" are refused instead of counted 1:1; recurring generation skips an item that no longer validates instead of stopping all | `apps/hisab/src-tauri/src/{model,recur}.rs`, csv-import.md | Hisab: import a CSV with currency "TKA" → error row |
 | C112 | any mapped kind column: bank words map (debit/DR/… → expense, credit/CR/… → income, also in the guess), anything else ("Refund") is an error row; test `mapped_kind_column_bank_words_and_unknown` | `apps/hisab/src-tauri/src/csvimport.rs`, csv-import.md | — |
 | S-8 / C117 | owner agent: the agent's server and LAN state (newest peer `last_sync` from its status) replace the app's own old/failed pass state → "Synced locally with OPPO … · just now"; test `agent_lan_sync_shows_in_the_headline` | `selfkit-appsync/src/lib.rs` | PC app Sync page while the agent syncs with the phone |
+| C109 (part) | `selfkit-appsync/build.rs` declares `rerun-if-env-changed=SELFKIT_RELEASE`. The release-job check (assert `release_build()` in the shipped binary) is workflow work, left to the release session | `selfkit-appsync/build.rs` | — |
+| C113, C116, S-2, list/map removals | not fixed (too large or risky for the release), written up for users in `docs/KNOWN-ISSUES.md` | `docs/KNOWN-ISSUES.md` | — |
+| C100 | not in this branch: the ignored Windows round-trip test lives on the installers branch; guard it with an env var there | — | — |
 
 ## Earlier batch
 

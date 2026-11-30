@@ -3,6 +3,7 @@
 App-side sync, shared by every app (and by a future companion app). Status: **built and tested; integrated in Chrono, Dusk, Agenda, Hisab, Reflect** (2026-11-15). Android glue: [android-plugins/selfkit-sync](../../android-plugins/selfkit-sync/README.md). UI: Sync settings section + conflict screen, mockups in the wave-2 design sheets.
 
 ## Safety defaults (2026-11-15)
+- `build.rs` declares `SELFKIT_RELEASE` (read by `release_build()` with `option_env!`) so Cargo never reuses a cached test build of this crate for a release build (C109). Demo hooks (`*_DEMO`) are ignored in release builds (C110).
 - **Sync is off after install or upgrade** (`SyncSettings.enabled = false`): no pass, no background job, no LAN, and Sync now does nothing until the user taps **Turn on sync** (or the "Sync this app" switch) on the Sync page. Reason: every test build shares the public test key, so an installed app would otherwise sync real data with any test-key device on the Wi-Fi.
 - With the test key active, the page shows a red "Test key — not private" banner and turning sync on asks a second time ("Set a passphrase" / "Turn on anyway").
 
@@ -59,6 +60,7 @@ Shared settings (`pullSettings` → JNI `settings_adopt`, on init and when the a
 Shared local tables: besides records, a provider serves whole local tables listed in `SHARED_TABLES` (`android.rs`; today only Dusk's `dusk_nights` result cache) at `/table?name=<table>` (one row: `sql`, `rows` as a JSON array; JNI `table_rows`). `SelfkitMirror` copies them after the records (`TABLES` in the Kotlin, JNI `mirror_table`: drop, recreate from the source's CREATE statement, insert all rows in one transaction). Phone-local, never synced (DECISIONS 2026-11-20, B2). An older app without `/table` is skipped.
 
 ## Sync owner
+With owner `agent`, `status()` takes the agent's server state and its newest LAN peer sync (`agent_status_into`) instead of the app's own old or failed pass, so the headline reads "Synced locally with OPPO … · just now" while the agent syncs (S-8/C117).
 `SyncOwner::App` (Android default) runs passes itself. `Agent` (desktop default): `sync_now` asks the running selfkit-agent over its IPC socket and `status` merges the agent's state; with no agent running, the app syncs by itself (with a note). `Companion`: the app steps back (`sync_now` does nothing, `schedule().enabled = false`); a future companion syncs every app through the ContentProviders. The Sync page only offers Companion when the companion app (`com.selfkit.companion`) is installed (bridge `companionInstalled()`); if the owner is Companion without it, the page says "Not syncing · The Selfkit companion isn't installed" and offers "Let this app sync".
 
 ## Where things are stored (one place per device)
