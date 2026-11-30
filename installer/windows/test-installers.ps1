@@ -16,8 +16,11 @@ function Check([bool]$cond, [string]$msg) {
   if ($cond) { Write-Host "  ok   $msg" } else { Write-Host "::error::FAIL $msg"; $script:failures++ }
 }
 function Title([string]$s) { $s.Substring(0, 1).ToUpper() + $s.Substring(1) }
-function Run([string]$exe, [string[]]$argv) {
-  $p = Start-Process -FilePath $exe -ArgumentList $argv -Wait -PassThru
+# Wait for the installer process itself only: Start-Process -Wait also waits for every
+# child it started, and the agent installer leaves the agent running (that hung CI).
+function Run([string]$exe, [string[]]$argv, [int]$secs = 300) {
+  $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru
+  if (-not $p.WaitForExit($secs * 1000)) { Write-Host "::error::$exe $argv still running after $secs s"; $p.Kill(); return -1 }
   return $p.ExitCode
 }
 function Find-Setup([string]$pattern) {
@@ -69,11 +72,22 @@ function Test-App([string]$app) {
   Check (Test-Path "$inst\uninstall.exe") "uninstaller present"
   Check (Test-Path "$StartMenu\$P.lnk") "Start-menu shortcut Selfkit\$P.lnk"
 
-  # Launch briefly: the app must stay up and create its database.
-  $proc = Start-Process -FilePath $exe -PassThru
+  # Launch briefly: the app must stay up and create its database. The first app on a
+  # fresh runner can be slow (first WebView2 start, Defender scan), so wait up to 60 s.
+  $log = Join-Path $env:RUNNER_TEMP "$app-stderr.txt"; if (-not $env:RUNNER_TEMP) { $log = Join-Path $env:TEMP "$app-stderr.txt" }
+  $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardError $log -RedirectStandardOutput "$log.out"
   $alive = -not (Wait-Until { $proc.HasExited } 10)
   Check $alive "app keeps running (10 s)"
-  Check (Wait-Until { Test-Path "$Data\$app.db" } 20) "app created $Data\$app.db"
+  $made = Wait-Until { Test-Path "$Data\$app.db" } 60
+  Check $made "app created $Data\$app.db"
+  if (-not $made) {
+    # Diagnostics for CI: what the app printed, its window, and the data folder.
+    $proc.Refresh()
+    Write-Host "  exited: $($proc.HasExited) window: '$($proc.MainWindowTitle)'"
+    Get-ChildItem -Recurse -Force $Data -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  data: $($_.FullName)" }
+    Get-Process | Where-Object { $_.Path -like "*\$P\*" -or $_.ProcessName -like "$app*" } | ForEach-Object { Write-Host "  proc: $($_.Id) $($_.Path) '$($_.MainWindowTitle)'" }
+    if (Test-Path $log) { Get-Content $log, "$log.out" -ErrorAction SilentlyContinue | Select-Object -Last 40 | ForEach-Object { Write-Host "  stderr: $_" } }
+  }
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep 2 }
   Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep 1
@@ -114,6 +128,8 @@ function Test-Agent {
   $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Selfkit agent'
   Check ($run -like '*selfkit-agent-start.exe*') "autostart Run value ($run)"
   Check (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.selfkit.agent') "Chrome native host registered"
+  Check (Test-Path 'HKCU:\Software\Chromium\NativeMessagingHosts\com.selfkit.agent') "Chromium native host registered"
+  Check (Test-Path 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.selfkit.agent') "Edge native host registered"
   Check (Test-Path 'HKCU:\Software\Mozilla\NativeMessagingHosts\com.selfkit.agent') "Firefox native host registered"
   $mf = "$env:LOCALAPPDATA\Selfkit\native-host\com.selfkit.agent.chrome.json"
   Check (Test-Path $mf) "native host manifest"
@@ -124,6 +140,11 @@ function Test-Agent {
   try {
     $psi = New-Object System.Diagnostics.ProcessStartInfo $exe, 'native-host chrome-extension://ijiimbgfojojhjlchgbkkhhodifbnami/'
     $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+    # The redirected stdin writer puts the encoding's preamble (a UTF-8 BOM) in front of
+    # the first bytes, which the host reads as a huge length. Use an encoding without one:
+    # StandardInputEncoding on .NET Core, the console input encoding on .NET Framework.
+    $noBom = New-Object System.Text.UTF8Encoding $false
+    if ($psi | Get-Member -Name StandardInputEncoding) { $psi.StandardInputEncoding = $noBom } else { [Console]::InputEncoding = $noBom }
     $hp = [System.Diagnostics.Process]::Start($psi)
     $msg = [System.Text.Encoding]::UTF8.GetBytes('{"type":"status"}')
     $hp.StandardInput.BaseStream.Write([BitConverter]::GetBytes([int]$msg.Length), 0, 4)
@@ -159,15 +180,22 @@ function Test-Agent {
   Check (-not (Agent-Running)) "agent stopped"
   $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Selfkit agent'
   Check (-not $run) "autostart removed"
-  Check (-not (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.selfkit.agent')) "native host unregistered"
+  foreach ($b in 'Google\Chrome', 'Chromium', 'Microsoft\Edge', 'Mozilla') {
+    Check (-not (Test-Path "HKCU:\Software\$b\NativeMessagingHosts\com.selfkit.agent")) "$b native host unregistered"
+  }
   Check (-not (Test-Path "$env:LOCALAPPDATA\Selfkit\native-host")) "native host manifests removed"
   Check (Test-Path "$Data\agent.json") "agent data kept after normal uninstall"
 
   $null = Run $setup @('/S', '/NOSTART')
   Check (Test-Path $exe) "reinstalled (/NOSTART)"
   Check (-not (Agent-Running)) "/NOSTART did not start the agent"
+  New-Item -ItemType Directory -Force -Path "$Data\backups\agenda" | Out-Null
+  Set-Content "$Data\backups\agenda\keep.skb" 'x'
+  Set-Content "$Data\backups\state.json" '{}'
   $null = Run "$inst\uninstall.exe" @('/S', '/DELETEDATA')
   Check (Wait-Until { -not (Test-Path $exe) -and -not (Test-Path $key) }) "uninstall /DELETEDATA removed agent"
+  Check (Test-Path "$Data\backups\agenda\keep.skb") "apps' local backups kept (C99)"
+  Check (-not (Test-Path "$Data\backups\state.json")) "agent backup schedule deleted"
   Check (-not (Test-Path "$Data\agent.json")) "agent.json deleted"
   Check (-not (Test-Path "$Data\logs")) "agent logs deleted"
   Check (Test-Path "$Data\canary-keep.txt") "shared data kept"
