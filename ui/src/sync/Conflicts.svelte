@@ -5,11 +5,14 @@
   import { onMount } from "svelte";
   import { bottomInset, label, show, syncApi, type Choice, type ConflictView, type SeenPeer } from "./api";
 
-  let { phone = false, onclose, names = {} }: {
+  let { phone = false, onclose, names = {}, format }: {
     phone?: boolean;
     onclose?: () => void;
     /** Optional readable names per collection, e.g. { tasks: "Agenda task" }. */
     names?: Record<string, string>;
+    /** Optional app formatter for a field value (e.g. Agenda severity 4 → "High"); return
+     *  undefined to fall back to the default (C118). */
+    format?: (collection: string, key: string, value: unknown) => string | undefined;
   } = $props();
 
   let list = $state<ConflictView[]>([]);
@@ -56,8 +59,9 @@
     const d = (c.a.deleted ? c.b.data : c.a.data) as Record<string, unknown>;
     return String(d.title ?? d.name ?? d.note ?? d.night ?? d.day ?? d.person ?? label(c.collection));
   };
-  /** Timestamps (`*_at`, UTC ms) as dates; everything else as text. */
-  const fmt = (key: string, v: unknown) =>
+  /** The app's own wording first (C118), then timestamps (`*_at`, UTC ms) as dates; everything else as text. */
+  const fmt = (key: string, v: unknown) => (cur && format?.(cur.collection, key, v)) ?? base(key, v);
+  const base = (key: string, v: unknown) =>
     key === "day_start_min" && typeof v === "number" ? `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}` :
     typeof v === "number" && /(^|_)(at|until)$/.test(key) && v > 1e11 ? new Date(v).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : show(v);
   const kindName = (c: ConflictView) => names[c.collection] ?? `${label(c.store)} · ${label(c.collection)}`;
