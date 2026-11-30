@@ -44,14 +44,29 @@
       const n = ++seq;
       const r = await api.transactions(flt);
       if (n !== seq) return;
+      const key = JSON.stringify(flt);
+      if (key !== shownFor) { shownFor = key; shown = STEP; }
       list = r;
       loading = false;
     }, q ? 120 : 0);
   });
 
-  const groups = $derived.by(() => {
+  // Only the first `shown` entries go into the page; more follow as you scroll (or "Show
+  // more"). All 5,000 rows at once took ~700 MB in WebKitGTK (L2-32). Totals still use all.
+  const STEP = 200;
+  let shown = $state(STEP);
+  let shownFor = ""; // filter the current `shown` belongs to: a refresh after an edit keeps it
+  let sentinel: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) shown += STEP; }, { rootMargin: "600px" });
+    io.observe(sentinel);
+    return () => io.disconnect();
+  });
+
+  function group(txs: Tx[]) {
     const out: { date: string; items: Tx[]; out: number; inc: number }[] = [];
-    for (const t of list) {
+    for (const t of txs) {
       let g = out[out.length - 1];
       if (!g || g.date !== t.date) out.push((g = { date: t.date, items: [], out: 0, inc: 0 }));
       g.items.push(t);
@@ -59,8 +74,22 @@
       if (t.kind === "income") g.inc += t.amount_main ?? 0;
     }
     return out;
+  }
+  const allGroups = $derived(group(list));
+  // Day totals of the last visible day stay right: it's grouped from the whole list.
+  const groups = $derived.by(() => {
+    const out: typeof allGroups = [];
+    let n = 0;
+    for (const g of allGroups) {
+      if (n >= shown) break;
+      const items = g.items.slice(0, shown - n);
+      out.push(items.length === g.items.length ? g : { ...g, items });
+      n += items.length;
+    }
+    return out;
   });
-  const totals = $derived(groups.reduce((a, g) => ({ out: a.out + g.out, inc: a.inc + g.inc }), { out: 0, inc: 0 }));
+  const totals = $derived(allGroups.reduce((a, g) => ({ out: a.out + g.out, inc: a.inc + g.inc }), { out: 0, inc: 0 }));
+  const PERIOD: Record<string, string> = { month: "this month", last: "last month", "3m": "the last 3 months", year: "this year", custom: "the chosen dates" };
   const active = $derived([kind, category, account, tag, min, max].filter(Boolean).length);
   const cats = $derived((app.snap?.categories ?? []).filter((c) => !kind || kind === "transfer" || c.kind === kind));
 
@@ -128,6 +157,17 @@
       </div>
     </section>
   {:else}
-    {#if !loading}<p class="pt-14 text-center text-[15px] text-muted">{q ? `Nothing matches “${q}”` : "No entries for this period"}</p>{/if}
+    {#if !loading}
+      <p class="pt-14 text-center text-[15px] text-muted">{q ? `Nothing matches “${q}”${period !== "all" ? ` in ${PERIOD[period] ?? "this period"}` : ""}` : "No entries for this period"}</p>
+      <!-- Search only looks in the chosen period: say so and offer all dates (L2-33). -->
+      {#if q && period !== "all"}<button type="button" class="press mx-auto block min-h-11 px-3 text-[15px] font-medium text-accent" onclick={() => (period = "all")}>Search all dates</button>{/if}
+    {/if}
   {/each}
+  {#if list.length > shown}
+    <div bind:this={sentinel}></div>
+    <button type="button" class="press mx-auto block min-h-11 px-3 text-[14px] font-medium text-accent" onclick={() => (shown += STEP)}>Show more · {list.length - shown} left</button>
+  {/if}
+  {#if q && period !== "all" && list.length}
+    <button type="button" class="press mx-auto block min-h-11 px-3 text-[13px] text-muted" onclick={() => (period = "all")}>Only {PERIOD[period] ?? "this period"} searched · <span class="text-accent">Search all dates</span></button>
+  {/if}
 </div>
