@@ -100,10 +100,13 @@ pub fn domain_category(s: &ChronoSettings, domain: &str) -> String {
 }
 
 /// Focus score 0–100 from category totals; None when nothing is categorised.
+/// Share of all screen time (Other included) that was Work or Study, in %. The page says
+/// "of your time was Work or Study", so Other must be in the base: a day of Work 27 min +
+/// Other 24 min read "Focus 100%" (L1-real-2). Social/Entertainment-only days give 0.
 pub fn focus_score(cats: &std::collections::BTreeMap<String, i64>) -> Option<i64> {
     let f: i64 = FOCUS.iter().map(|c| cats.get(*c).copied().unwrap_or(0)).sum();
-    let d: i64 = DISTRACT.iter().map(|c| cats.get(*c).copied().unwrap_or(0)).sum();
-    (f + d > 0).then(|| ((f as f64) * 100.0 / ((f + d) as f64)).round() as i64)
+    let all: i64 = cats.values().map(|v| (*v).max(0)).sum();
+    (all > 0).then(|| ((f as f64) * 100.0 / (all as f64)).round() as i64)
 }
 
 #[cfg(test)]
@@ -128,6 +131,11 @@ mod tests {
         c.insert("work".to_string(), 30);
         c.insert("social".to_string(), 10);
         c.insert("other".to_string(), 100);
-        assert_eq!(focus_score(&c), Some(75));
+        assert_eq!(focus_score(&c), Some(21)); // 30 of 140 (Other counts — L1-real-2)
+        let mut c = std::collections::BTreeMap::new();
+        c.insert("work".to_string(), 27);
+        c.insert("other".to_string(), 24);
+        assert_eq!(focus_score(&c), Some(53));
+        assert_eq!(focus_score(&std::collections::BTreeMap::new()), None);
     }
 }

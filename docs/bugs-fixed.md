@@ -11,8 +11,8 @@ Fixes for bugs logged in `docs/bugs-linux.md` (L*), `docs/bugs-phone.md` (P*, le
 | S-10 / C115 | Keep B (`Resolution::KeepRemote`) stores the other side's content as a new version by this device (history with both sides, dirty), so LAN sends it back and the server gets it; `apply_peer`/`apply_remote` also clear a conflict when an already-known or same-content copy holds its other side; tests `keep_b_clears_the_conflict_on_the_other_device` (Agenda notes line + Hisab-style delete), `same_version_arriving_clears_a_settled_conflict` | `selfkit-core/src/store.rs` | phone ↔ PC: same line edited on both, Keep B on one → other clears after its next pass |
 | C96 (2nd half) | agent reads/writes secrets with `keychain::get_or_file` / `set_or_file` (selfkit-core): keychain first, the apps' shared `<data_dir>/sync/secrets.json` (0600, same JSON format as appsync's `FileSecrets`) only when the keychain service is missing; `unlock` / `set-secret` say where it went; test `shared_file_round_trip_and_absent_detection` | `selfkit-core/src/keychain.rs`, `selfkit-agent/src/{sync_loop,backup,main}.rs`, docs security/linux/appsync | Linux i3 without keyring: agent `unlock` then the app's Sync page shows the same key |
 | C110 | `dev_hooks` returns nothing in release builds (`selfkit_appsync::release_build()`), so a leftover `*_DEMO` variable can't drive a user's app | `apps/*/src-tauri/src/lib.rs` | — |
-| C111 | Hisab `model::currency()` accepts only active ISO 4217 codes (`ISO_4217`) or the main currency, so CSV rows/older entries with "TKA"/"UDS" are refused instead of counted 1:1; recurring generation skips an item that no longer validates instead of stopping all | `apps/hisab/src-tauri/src/{model,recur}.rs`, csv-import.md | Hisab: import a CSV with currency "TKA" → error row |
-| C112 | any mapped kind column: bank words map (debit/DR/… → expense, credit/CR/… → income, also in the guess), anything else ("Refund") is an error row; test `mapped_kind_column_bank_words_and_unknown` | `apps/hisab/src-tauri/src/csvimport.rs`, csv-import.md | — |
+| C111 | (merged with the UI batch's fix: one list, `model::known_currency`) Hisab `model::currency()` accepts only ISO 4217 codes or the main currency, so CSV rows/older entries with "TKA"/"UDS" are refused instead of counted 1:1; recurring generation skips an item that no longer validates instead of stopping all | `apps/hisab/src-tauri/src/{model,recur}.rs`, csv-import.md | Hisab: import a CSV with currency "TKA" → error row |
+| C112 | (merged with the UI batch's fix) any mapped kind column: bank words map (debit/DR/… → expense, credit/CR/… → income, also in the guess), anything else ("Refund") is an error row; test `mapped_kind_column_bank_words_and_unknown` | `apps/hisab/src-tauri/src/csvimport.rs`, csv-import.md | — |
 | S-8 / C117 | owner agent: the agent's server and LAN state (newest peer `last_sync` from its status) replace the app's own old/failed pass state → "Synced locally with OPPO … · just now"; test `agent_lan_sync_shows_in_the_headline` | `selfkit-appsync/src/lib.rs` | PC app Sync page while the agent syncs with the phone |
 | C109 (part) | `selfkit-appsync/build.rs` declares `rerun-if-env-changed=SELFKIT_RELEASE`. The release-job check (assert `release_build()` in the shipped binary) is workflow work, left to the release session | `selfkit-appsync/build.rs` | — |
 | C113, C116, S-2, list/map removals | not fixed (too large or risky for the release), written up for users in `docs/KNOWN-ISSUES.md` | `docs/KNOWN-ISSUES.md` | — |
@@ -188,6 +188,25 @@ Fixes for bugs logged in `docs/bugs-linux.md` (L*), `docs/bugs-phone.md` (P*, le
 | L2-9 / C58 | Save toast and rows use `catLabel` ("Food + Bills" for splits) | `apps/hisab/src/lib/state.svelte.ts`, `AddPanel.svelte`, `TxRow.svelte` | Linux |
 | L2-12 / C61 | Hisab and Reflect (Today tile, budget streak, reviews): budget remaining and the home budget bar count only spending in budgeted categories (`budget_spent`) | `apps/hisab/src-tauri/src/stats.rs`, `Summary.svelte`, `api.ts`, `apps/reflect/src-tauri/src/{sources,model}.rs` | Linux |
 | L2-11 / C60 | goal progress clamped to 0–100 %; goal "Take out" can't exceed what is saved (Rust normalize + sheet check) | `apps/hisab/src-tauri/src/model.rs`, `GoalSheet.svelte` | Linux |
+
+## Final UI fixes (2026-11-30, branch claude/final-fix-ui-978464, not built or run locally — CI checks)
+| Bug | Fix | Files | Verify on |
+|---|---|---|---|
+| L3-13 | "not in front" cleared by any reply without a boolean `browser_foreground` and by a failed delivery | `extension/background.js` | Firefox + agent stopped |
+| L3-14 | popup port; WINDOW_ID_NONE acted on after 400 ms, ignored while the popup is open, undone if the popup connects just after; card shows the site ("Tracking starts in a moment") | `extension/background.js`, `popup.js` | Chromium, open popup |
+| L3-15 | native host matches whole app ids (+ `-channel`, flatpak ids), not substrings ("chrono" ≠ Chrome) | `selfkit-agent/src/native_host.rs` | cargo test native_host |
+| L3-12b | `settings_save` stamps `created` for new goal ids from the backend's logical today | `apps/chrono/src-tauri/src/lib.rs` | Chrono goal added after midnight |
+| C108 | release.yml: unsigned → `*-unsigned.apk` + summary/notes warning, no failure; `--ks-pass env:`; optional `ANDROID_CERT_SHA256` | `.github/workflows/release.yml`, `docs/release.md` | release dry run |
+| C109 | `selfkit-appsync/build.rs` rerun-if-env-changed; `tests/release_guard.rs` run before release builds | workflows android/linux/windows | release dry run |
+| C110 | `*_DEMO` hooks return nothing in release builds | `apps/*/src-tauri/src/lib.rs` | — |
+| L1-real-1 | Dusk: before 05:00, "Dusk open" alone doesn't end a night → ongoing; ongoing nights' cache rows removed | `apps/dusk/src-tauri/src/{model,data}.rs` | cargo test dusk |
+| L1-real-2 | Focus % = Work+Study ÷ all screen time | `apps/chrono/src-tauri/src/categories.rs` | cargo test chrono |
+| L2-32 / L2-33 | History: 200 rows at a time (+ on scroll / Show more); search says it's limited to the period, "Search all dates" | `apps/hisab/src/components/History.svelte` | 5k-entry import |
+| C111 / C112 / L2-36 | ISO currency list in Rust (save + CSV row error); hand-mapped unknown type = error row; PDF hint without "(L15)" | `apps/hisab/src-tauri/src/{model,csvimport}.rs`, `ExportSheet.svelte` | cargo test hisab |
+| L2-34 / L1-real-7 | "Importing N entries…", "Undoing…"; daily average from the first entry day | `ImportSheet.svelte`, `stats.rs`, `Insights.svelte` | Linux |
+| C118 | conflict screen `format` prop; Agenda severity/reminder/repeat/dates in words | `ui/src/sync/Conflicts.svelte`, `apps/agenda/src/components/SyncPage.svelte` | Agenda conflict |
+| L1-real-5 | bed/wake axis grows to the next 3-hour line after 11:00 | `apps/dusk/src/components/RangeChart.svelte` | Linux |
+| rest | listed for users in `docs/KNOWN-ISSUES.md` (L1-real-3/4/6, L2-35, L2-37, L4-a11y-*) | — | — |
 
 ## Still open (not started yet, 2026-11-21 ~01:30)
 C23, C28, C29, C46/L4-10, C47/L4-11, C48/L2-7, C50/C51/L4-12, L4-13, L3-1..5, L15 (Bangla in PDF needs an embedded font), P11, P13, P14 (perf), P15–P20 (Chrono), and anything logged after C51/P20/L16.

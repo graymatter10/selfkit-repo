@@ -141,12 +141,19 @@ pub fn browser_foreground(browser: &str, current_app: Option<&str>) -> Option<bo
     if app.is_empty() {
         return None;
     }
+    let app = app.strip_suffix(".exe").unwrap_or(&app);
+    // Whole app ids only (X11 WM_CLASS / Windows exe, lowercased), or one of them plus a
+    // "-channel" suffix (firefox-esr, google-chrome-beta, vivaldi-stable). A substring
+    // match let Chrono ("chrono") count as Chrome ("chrom") in front (L3-15).
     let names: &[&str] = if browser == "firefox" {
-        &["firefox", "librewolf", "waterfox", "floorp"]
+        &["firefox", "librewolf", "waterfox", "floorp", "firefoxdeveloperedition", "org.mozilla.firefox", "io.gitlab.librewolf-community", "net.waterfox.waterfox"]
     } else {
-        &["chrom", "msedge", "microsoft-edge", "brave", "vivaldi", "opera"]
+        &[
+            "chrome", "chromium", "google-chrome", "msedge", "microsoft-edge", "brave", "vivaldi", "opera",
+            "org.chromium.chromium", "com.google.chrome", "com.brave.browser", "com.microsoft.edge", "com.vivaldi.vivaldi", "com.opera.opera",
+        ]
     };
-    Some(names.iter().any(|n| app.contains(n)))
+    Some(names.iter().any(|n| app == *n || app.strip_prefix(n).is_some_and(|rest| rest.starts_with('-'))))
 }
 
 fn browser_of(msg: &Value, args: &[String]) -> &'static str {
@@ -251,6 +258,16 @@ mod tests {
         assert_eq!(browser_foreground("chrome", Some("firefox")), Some(false));
         assert_eq!(browser_foreground("firefox", None), None);
         assert_eq!(browser_foreground("firefox", Some(" ")), None);
+        // L3-15: whole names only.
+        assert_eq!(browser_foreground("chrome", Some("chrono")), Some(false));
+        assert_eq!(browser_foreground("chrome", Some("google-chrome")), Some(true));
+        assert_eq!(browser_foreground("chrome", Some("chromium-browser")), Some(true));
+        assert_eq!(browser_foreground("chrome", Some("brave-browser")), Some(true));
+        assert_eq!(browser_foreground("chrome", Some("chrome")), Some(true));
+        assert_eq!(browser_foreground("chrome", Some("chromecast-helper")), Some(false));
+        assert_eq!(browser_foreground("firefox", Some("firefox-esr")), Some(true));
+        assert_eq!(browser_foreground("firefox", Some("firefoxish")), Some(false));
+        assert_eq!(browser_foreground("firefox", Some("org.mozilla.firefox")), Some(true));
     }
 
     const NOW: i64 = 1_763_200_000_000;

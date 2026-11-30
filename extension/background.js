@@ -16,6 +16,9 @@ const MIN_MS = 1000;
 const MAX_QUEUE = 5000;
 const BATCH = 500;
 const DEFAULT_IDLE_SECS = 120;
+// Opening the Chromium popup fires onFocusChanged(WINDOW_ID_NONE) just before the popup
+// connects; a focus loss is acted on only after this grace period (L3-14).
+const POPUP_GRACE_MS = 400;
 
 /** Domain we store for a URL: http(s) only, lowercase host, no port, no leading "www.". */
 function domainOf(url) {
@@ -74,6 +77,11 @@ const DEFAULT_STATE = {
 function createTracker(api, env = {}) {
   const now = env.now || (() => Date.now());
   const uuid = env.uuid || (() => crypto.randomUUID());
+  const sleep = env.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  // Open popups (each holds a port). Opening the Chromium popup moves focus to
+  // WINDOW_ID_NONE; that must not end the session (L3-14).
+  let popups = 0;
+  let blurredAt = 0;
   const browserName = env.browser || (typeof globalThis.browser !== 'undefined' && api.runtime && api.runtime.getBrowserInfo ? 'firefox' : 'chrome');
 
   // Serialize every state change: events arrive concurrently.
@@ -143,6 +151,7 @@ function createTracker(api, env = {}) {
       // gets focus again. On X11 getLastFocused() keeps saying focused, so the next tab
       // event or alarm reopened the session (Firefox: it never ended — C52/L3-6).
       if (opts.focusEvent) s.blurred = !!opts.blurred;
+      if (opts.focusEvent && opts.blurred) blurredAt = t;
       // A browser window got focus or the user switched tabs: the browser is in front
       // again, whatever the last agent reply said (C87).
       if (opts.focusEvent && !opts.blurred) s.notInFront = false;
@@ -226,7 +235,8 @@ function createTracker(api, env = {}) {
     // The agent sees another program in front: end the session where it was last seen
     // tracked, and wait until the browser is in front again (L3-6, no new permissions).
     // The agent can't tell any more (stopped, idle/locked, Wayland): don't keep an old "away" (C87).
-    if (reply && reply.ok && reply.browser_foreground == null && (await load()).notInFront) {
+    // A failed delivery can't tell either (L3-13: recording stopped for good otherwise).
+    if (!(reply && reply.ok && typeof reply.browser_foreground === 'boolean') && (await load()).notInFront) {
       await serial(async () => {
         const s4 = await load();
         s4.notInFront = false;
@@ -266,7 +276,9 @@ function createTracker(api, env = {}) {
         const s = await load();
         const t = now();
         const want = await target(s, t, { ignoreFocus: true });
-        return { ...s, status: s.cur && s.cur.domain === want.domain ? 'tracking' : want.why, now: t, browser: browserName };
+        // `domain`: what is being (or about to be) tracked, so the card never shows a bare
+        // "tracking" (L3-14).
+        return { ...s, status: s.cur && s.cur.domain === want.domain ? 'tracking' : want.why, domain: want.domain, now: t, browser: browserName };
       }
       case 'pause': {
         const until = msg.minutes ? now() + msg.minutes * 60_000 : 8.64e15;
@@ -293,6 +305,31 @@ function createTracker(api, env = {}) {
     }
   }
 
+  /** windows.onFocusChanged. WINDOW_ID_NONE = focus went to another program, or to our
+   *  own popup (Chromium): wait a moment and ignore it while a popup is open (L3-14). */
+  async function focusChanged(windowId, none) {
+    if (windowId !== none) return evaluate('focus', { focusEvent: true, blurred: false });
+    await sleep(POPUP_GRACE_MS);
+    if (popups > 0) return null;
+    return evaluate('focus', { focusEvent: true, blurred: true });
+  }
+
+  /** The popup connected (port "popup"). If focus loss was just recorded, it was the popup's. */
+  function popupOpened() {
+    popups++;
+    if (blurredAt && now() - blurredAt < 2 * POPUP_GRACE_MS + 1000) {
+      blurredAt = 0;
+      return evaluate('popup', { focusEvent: true, blurred: false });
+    }
+    return null;
+  }
+
+  /** The popup closed: look again (focus may have gone to another program meanwhile). */
+  function popupClosed() {
+    popups = Math.max(0, popups - 1);
+    return evaluate('popup-closed');
+  }
+
   /** Wire up browser events (called once per background start). */
   function install() {
     // 30 s (the minimum Chrome allows): a missed focus change costs at most half a minute (C52).
@@ -310,7 +347,14 @@ function createTracker(api, env = {}) {
     api.tabs.onRemoved.addListener(() => evaluate('tab-closed'));
     // WINDOW_ID_NONE = focus went to another program: close the session now. On X11
     // getLastFocused().focused can stay true, so it ran until the next 1-min alarm (L3-1).
-    api.windows.onFocusChanged.addListener((windowId) => evaluate('focus', { focusEvent: true, blurred: api.windows.WINDOW_ID_NONE !== undefined && windowId === api.windows.WINDOW_ID_NONE }));
+    api.windows.onFocusChanged.addListener((windowId) => focusChanged(windowId, api.windows.WINDOW_ID_NONE === undefined ? -1 : api.windows.WINDOW_ID_NONE));
+    if (api.runtime.onConnect) {
+      api.runtime.onConnect.addListener((port) => {
+        if (port.name !== 'popup') return;
+        popupOpened();
+        port.onDisconnect.addListener(() => popupClosed());
+      });
+    }
     api.idle.onStateChanged.addListener((state) => evaluate('idle', { idleState: state }));
     api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       onMessage(msg).then(sendResponse, (e) => sendResponse({ error: String(e) }));
@@ -324,7 +368,7 @@ function createTracker(api, env = {}) {
     });
   }
 
-  return { evaluate, flush, onMessage, install, setIdleInterval, load };
+  return { evaluate, flush, onMessage, install, setIdleInterval, load, focusChanged, popupOpened, popupClosed };
 }
 
 if (typeof module !== 'undefined' && module.exports) {

@@ -267,6 +267,12 @@ pub fn cache_nights(store: &Store, ns: &[NightView]) -> Result<()> {
            asleep_min=excluded.asleep_min, nap_min=excluded.nap_min, quality=excluded.quality, source=excluded.source,
            late_use_min=excluded.late_use_min, updated_at=excluded.updated_at",
     )?;
+    // A night that isn't over has no row: drop one written earlier from an early look
+    // (e.g. "woke up" = the moment Dusk was opened at 04:00 — L1-real-1).
+    let mut del = store.conn().prepare_cached("DELETE FROM dusk_nights WHERE night = ?1")?;
+    for n in ns.iter().filter(|n| n.source == "ongoing") {
+        del.execute([&n.night])?;
+    }
     for n in ns.iter().filter(|n| n.source != "ongoing") {
         st.execute((
             &n.night,

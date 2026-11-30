@@ -19,6 +19,7 @@
   let p = $state<CsvPreview | null>(null);
   let map = $state<CsvMapping | null>(null);
   let busy = $state(false);
+  let importing = $state(false); // "Importing…" while the rows are written (L2-34)
   let error = $state("");
 
   async function run(m: CsvMapping | null) {
@@ -47,12 +48,14 @@
 
   async function doImport() {
     if (!p) return;
-    busy = true;
+    busy = importing = true;
     try {
       const ids = await api.csvImport(p.preview.rows);
       await refresh();
       closeSheet();
       showToast(`Imported ${ids.length} ${ids.length === 1 ? "entry" : "entries"}`, async () => {
+        // A big undo takes a second or two: say it's happening (L2-34).
+        if (ids.length > 200) showToast(`Undoing ${ids.length} entries…`, undefined, 60000);
         await api.csvImportUndo(ids);
         await refresh();
         showToast("Import undone");
@@ -60,7 +63,7 @@
     } catch (e) {
       showToast(String(e));
     } finally {
-      busy = false;
+      busy = importing = false;
     }
   }
 
@@ -77,7 +80,7 @@
   const shown = $derived(p ? p.preview.rows.slice(0, 60) : []);
 </script>
 
-<SheetFrame title="Import CSV" {desktop} left="Close" onleft={closeSheet} right={p && p.preview.ok ? "Import" : ""} rightDisabled={busy} onright={doImport}>
+<SheetFrame title="Import CSV" {desktop} left="Close" onleft={closeSheet} right={p && p.preview.ok ? (importing ? "Importing…" : "Import") : ""} rightDisabled={busy} onright={doImport}>
   <div class="flex flex-col gap-4 pt-1 pb-2">
     <input bind:this={fileEl} type="file" accept=".csv,text/csv,text/comma-separated-values,text/plain,application/vnd.ms-excel" class="hidden" onchange={picked} />
     <button type="button" class="press card flex min-h-14 w-full items-center gap-3 px-4 text-left" onclick={() => fileEl?.click()}>
@@ -134,7 +137,7 @@
         {#if p.preview.rows.length > shown.length}<p class="m-0 px-4 py-2.5 text-[13px] text-muted">…and {p.preview.rows.length - shown.length} more rows</p>{/if}
       </div>
       <button type="button" disabled={busy || !p.preview.ok} class="press h-[52px] w-full rounded-[14px] bg-accent text-[17px] font-semibold text-on-accent disabled:opacity-40" onclick={doImport}>
-        {busy ? "Working…" : p.preview.ok ? `Import ${p.preview.ok} ${p.preview.ok === 1 ? "entry" : "entries"}` : "Nothing new to import"}</button>
+        {importing ? `Importing ${p.preview.ok} entries…` : busy ? "Working…" : p.preview.ok ? `Import ${p.preview.ok} ${p.preview.ok === 1 ? "entry" : "entries"}` : "Nothing new to import"}</button>
       <p class="m-0 -mt-2 px-1 text-[12px] text-muted">You can undo the whole import right after.</p>
     {/if}
   </div>

@@ -371,6 +371,14 @@ pub fn overview(d: &Data, month: &str, today: NaiveDate) -> Value {
         .sum();
     let (_, last) = month_bounds(month).unwrap_or((today, today));
     let elapsed = if month_of(today) == month { today.day() } else if month < month_of(today).as_str() { last.day() } else { 0 };
+    // Days the daily average is taken over: from the first entry ever when that falls in
+    // this month, so a first month doesn't count the days before you started (L1-real-7).
+    let first_entry = d.txs.iter().filter_map(|t| date(t, "date")).min();
+    let avg_days = match first_entry {
+        Some(fe) if month_of(fe) == month => elapsed.saturating_sub(fe.day() - 1),
+        Some(fe) if month_of(fe).as_str() > month => 0,
+        _ => elapsed,
+    };
     json!({
         "month": month,
         "main": d.main,
@@ -383,6 +391,7 @@ pub fn overview(d: &Data, month: &str, today: NaiveDate) -> Value {
         "prev_spent": round2(prev.spent),
         "days_in_month": last.day(),
         "days_elapsed": elapsed,
+        "avg_days": avg_days,
         "net_worth": round2(net_worth_at(d, None)),
         "by_category": by_cat,
         "missing_rates": d.missing(),

@@ -28,7 +28,7 @@ function fake() {
     } },
     idle: { setDetectionInterval() {} },
   };
-  const tr = createTracker(api, { now: () => env.t, uuid: () => `id-${++n}`, browser: 'chrome' });
+  const tr = createTracker(api, { now: () => env.t, uuid: () => `id-${++n}`, browser: 'chrome', sleep: async () => {} });
   return { api, st, env, tr };
 }
 
@@ -215,4 +215,65 @@ test('"not in front" clears on a tab switch and when the agent can no longer tel
   env.reply = () => ({ ok: true, paused: false, exclude_domains: [], agent_running: false, written: 0, browser_foreground: null });
   await tr.flush();
   expect(st.notInFront).toBe(false);
+});
+
+test('a failed delivery also clears "not in front" (L3-13)', async () => {
+  const { st, env, tr } = fake();
+  await tr.evaluate('start');
+  env.reply = () => ({ ok: true, paused: false, exclude_domains: [], agent_running: true, written: 0, browser_foreground: false });
+  env.t += 30_000;
+  await tr.flush();
+  expect(st.notInFront).toBe(true);
+  expect(st.cur).toBe(null);
+  // Reply without the field (older host) and a failed one both mean "can't tell".
+  env.reply = () => ({ ok: true, paused: false, exclude_domains: [], agent_running: false, written: 0 });
+  await tr.flush();
+  expect(st.notInFront).toBe(false);
+  expect(st.cur && st.cur.domain).toBe('example.com');
+  env.reply = () => ({ ok: true, paused: false, exclude_domains: [], agent_running: true, written: 0, browser_foreground: false });
+  await tr.flush();
+  expect(st.notInFront).toBe(true);
+  env.reply = () => new Error('host gone');
+  await tr.flush();
+  expect(st.notInFront).toBe(false);
+  expect(st.cur && st.cur.domain).toBe('example.com');
+});
+
+test('opening the popup (WINDOW_ID_NONE in Chromium) keeps the session (L3-14)', async () => {
+  const { st, env, tr } = fake();
+  await tr.evaluate('start');
+  const id = st.cur.id;
+  env.t += 10_000;
+  // Popup connects during the grace period: the focus loss is ignored.
+  const p = tr.focusChanged(-1, -1);
+  tr.popupOpened();
+  await p;
+  expect(st.blurred).toBe(false);
+  expect(st.cur && st.cur.id).toBe(id);
+  const s = await tr.onMessage({ type: 'state' });
+  expect(s.status).toBe('tracking');
+  await tr.popupClosed();
+  expect(st.cur && st.cur.id).toBe(id);
+  // Without a popup a focus loss still ends the session.
+  env.t += 10_000;
+  await tr.focusChanged(-1, -1);
+  expect(st.blurred).toBe(true);
+  expect(st.cur).toBe(null);
+  // Focus loss recorded just before the popup connected: undone at once.
+  await tr.focusChanged(1, -1);
+  expect(st.cur && st.cur.domain).toBe('example.com');
+  env.t += 100;
+  await tr.focusChanged(-1, -1);
+  expect(st.blurred).toBe(true);
+  await tr.popupOpened();
+  expect(st.blurred).toBe(false);
+  expect(st.cur && st.cur.domain).toBe('example.com');
+});
+
+test('popup state names the site even before a session is open (L3-14)', async () => {
+  const { st, tr } = fake();
+  const s = await tr.onMessage({ type: 'state' });
+  expect(st.cur == null).toBe(true);
+  expect(s.status).toBe('tracking');
+  expect(s.domain).toBe('example.com');
 });
