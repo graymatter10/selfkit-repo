@@ -49,7 +49,7 @@
   async function saveForm() {
     const data = { ...(o ?? { repayments: [] }), ...f, amount: Number(f.amount) || 0, remind_days: Number(f.remind_days) || 0, repayments: loan?.repayments ?? [] };
     const canNotify = f.remind && f.due ? await askNotify() : true;
-    const r = await saveRec<Loan>("loans", data, id);
+    const r = await saveRec<Loan>("loans", data, id, o);
     if (r) {
       start = JSON.stringify(f);
       app.guard = null;

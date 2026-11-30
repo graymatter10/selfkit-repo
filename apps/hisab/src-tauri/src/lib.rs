@@ -143,11 +143,20 @@ fn trends(state: State<AppState>, month: String) -> R<Value> {
 /// Create (id = None) or replace a record after validation.
 // async: runs off the main (UI) thread, so a busy database never freezes typing.
 #[tauri::command(async)]
-fn save(app: AppHandle, state: State<AppState>, collection: String, id: Option<String>, data: Value, draft: Option<Value>) -> R<Value> {
+fn save(app: AppHandle, state: State<AppState>, collection: String, id: Option<String>, data: Value, draft: Option<Value>, base: Option<Value>) -> R<Value> {
     let main = main_currency(&state);
     let rec = {
         let store = state.store.lock().unwrap();
-        let mut data = data;
+        // `base` = the record as the sheet loaded it: only fields changed from it are
+        // written over the stored copy, which may hold another device's newer edit that
+        // the agent pulled while the sheet was open (S-7/C114).
+        let mut data = match (&id, base) {
+            (Some(id), Some(base)) => match store.get(id).map_err(e)?.filter(|r| !r.deleted) {
+                Some(cur) => selfkit_core::conflict::rebase_edit(&model::flat(id, &cur.data), &base, &data),
+                None => data,
+            },
+            _ => data,
+        };
         if collection == TRANSACTIONS && s(&data, "kind") == "transfer" && f(&data, "to_amount") <= 0.0 {
             // Different-currency transfer without a typed amount: convert.
             let fx = fx::Fx::load(&store)?;

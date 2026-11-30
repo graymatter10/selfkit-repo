@@ -2,6 +2,14 @@
 
 Fixes for bugs logged in `docs/bugs-linux.md` (L*), `docs/bugs-phone.md` (P*, lead B*) and `docs/bugs-code.md` (C*). Not built per fix; CI builds `test/fixes-*` copies of this branch.
 
+## Final core/sync fixes (branch claude/final-fix-core-5a54dc, 2026-11-30, not built locally)
+
+| Bug | Fix | Files | Needs device retest |
+|-----|-----|-------|---------------------|
+| S-7 / C114 (high) | (a) editors send the record as they loaded it (`base`); the save applies only fields changed from it onto the stored copy (`conflict::edited_fields` for Agenda's patch, `conflict::rebase_edit` for Hisab's whole-record save), so untouched fields keep another device's newer value and clock; tests `stale_editor_save_keeps_a_newer_peer_edit`, `stale_editor_save_keeps_the_other_devices_fields`, `edited_fields_drops_untouched_entries`, Agenda `stale_form_saves_only_what_the_user_changed`. (b) desktop apps watch their DBs (`spawn_db_watch`, every 3 s, read-only): records written by another device or a changed conflict count → `data-changed`; all five frontends already reload on it. Dusk applies patches on the stored copy and Chrono's day note is one text field, so they need no base | `selfkit-core/src/{conflict,store}.rs`, `selfkit-appsync/src/{lib,tauri_cmds}.rs`, `apps/agenda/src-tauri/src/{lib,tasks,ics}.rs`, `apps/agenda/src/{lib/api.ts,lib/state.svelte.ts,components/TaskForm.svelte}`, `apps/hisab/src-tauri/src/lib.rs`, `apps/hisab/src/lib/{api.ts,state.svelte.ts}`, Hisab sheets (one argument each) | PC app open + agent pulls a phone edit: list updates within ~3 s; edit another field in a form opened before → phone's edit kept |
+
+## Earlier batch
+
 | Bug | Fix | Files | Needs device retest |
 |-----|-----|-------|---------------------|
 | L1 / P1 | Starts/Ends picker opens on the day of its default time (next full hour / start + 1 h), not always today | `apps/agenda/src/components/WhenSheet.svelte` | Linux (set clock or wait until 23:xx) |

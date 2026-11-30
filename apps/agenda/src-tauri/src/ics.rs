@@ -633,7 +633,7 @@ mod tests {
         let t = list(&a, Filter::Active).unwrap().into_iter().find(|t| t.data["title"] == "Birthday").unwrap();
         let mut p = Map::new();
         p.insert("title".into(), json!("Birthday (edited)"));
-        tasks::update(&a, &t.id, &p).unwrap();
+        tasks::update(&a, &t.id, &p, None).unwrap();
         let r = import(&a, &text).unwrap();
         assert_eq!((r.kept, r.unchanged), (1, 4));
         assert_eq!(tasks::get(&a, &t.id).unwrap().unwrap().data["title"], "Birthday (edited)");

@@ -18,7 +18,7 @@
   $effect(() => guardForm(() => JSON.stringify(f) !== start, () => (asking = true)));
   const leave = () => (JSON.stringify(f) !== start ? (asking = true) : closeSheet());
   async function save() {
-    const r = await saveRec<Goal>("goals", { ...(goal ?? { contributions: [], archived: false }), ...f, target: Number(f.target) || 0 }, id);
+    const r = await saveRec<Goal>("goals", { ...(goal ?? { contributions: [], archived: false }), ...f, target: Number(f.target) || 0 }, id, o);
     if (r) {
       app.guard = null;
       closeSheet();

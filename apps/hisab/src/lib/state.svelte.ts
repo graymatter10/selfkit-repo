@@ -270,10 +270,11 @@ export async function setPrefs(p: Partial<Prefs>) {
   await api.prefsSet(app.prefs);
 }
 
-/** Save a record; returns it, or null after showing the error. */
-export async function saveRec<T>(coll: Coll, data: object, id?: string): Promise<T | null> {
+/** Save a record; returns it, or null after showing the error. `base` = the record as
+ *  the sheet loaded it: only fields changed from it are written (S-7). */
+export async function saveRec<T>(coll: Coll, data: object, id?: string, base?: object): Promise<T | null> {
   try {
-    const r = await api.save<T>(coll, data, id);
+    const r = await api.save<T>(coll, data, id, undefined, id ? base : undefined);
     await refresh();
     return r;
   } catch (e) {
@@ -294,7 +295,7 @@ export async function removeRec(id: string, label = "Deleted") {
 
 /** Replace with previous data on undo (edits). */
 export async function editRec<T extends { id: string }>(coll: Coll, before: T, after: object, label = "Saved") {
-  const r = await saveRec<T>(coll, after, before.id);
+  const r = await saveRec<T>(coll, after, before.id, before);
   if (r)
     showToast(label, async () => {
       await api.save(coll, before, before.id);

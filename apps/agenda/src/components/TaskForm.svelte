@@ -18,6 +18,8 @@
   let { task, layout = "sheet", onclose, ondone, initialStart }: { task?: Task; layout?: "sheet" | "panel"; onclose: () => void; ondone?: (t: Task) => void; initialStart?: string } = $props();
 
   const editing = !!task;
+  // The task as the form opened it; the save sends only fields changed from it (S-7).
+  const base = task ? ($state.snapshot(task) as Task) : undefined;
   let title = $state(task?.title ?? "");
   let notes = $state(task?.notes ?? "");
   let severity = $state(task?.severity ?? defaultSeverity());
@@ -184,7 +186,7 @@
         tags: (addTag(), tags), photos,
       };
       const done = editing && task
-        ? await saveEdit(task.id, { ...data, notes: data.notes ?? null, start: start ?? null, stop: data.stop ?? null, reminder_min: data.reminder_min ?? null, repeat: data.repeat ?? null })
+        ? await saveEdit(task.id, { ...data, notes: data.notes ?? null, start: start ?? null, stop: data.stop ?? null, reminder_min: data.reminder_min ?? null, repeat: data.repeat ?? null }, base)
         : await createTask(data);
       app.closeGuard = null;
       ondone?.(done);

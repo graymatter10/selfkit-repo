@@ -55,8 +55,8 @@ fn create_task(app: AppHandle, state: State<AppState>, task: tasks::NewTask) -> 
 }
 
 #[tauri::command]
-fn update_task(app: AppHandle, state: State<AppState>, id: String, patch: Map<String, Value>) -> Res<tasks::TaskView> {
-    let t = tasks::update(&state.store.lock().unwrap(), &id, &patch).map_err(e)?;
+fn update_task(app: AppHandle, state: State<AppState>, id: String, patch: Map<String, Value>, base: Option<Map<String, Value>>) -> Res<tasks::TaskView> {
+    let t = tasks::update(&state.store.lock().unwrap(), &id, &patch, base.as_ref()).map_err(e)?;
     changed(&app, Some(&t), None);
     Ok(t)
 }

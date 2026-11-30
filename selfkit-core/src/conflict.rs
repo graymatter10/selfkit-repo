@@ -47,6 +47,45 @@ pub(crate) fn opt_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// `opt_eq` where a missing field and `null` count as the same (editors send `null`
+/// for "no value").
+fn null_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    let n = |v: Option<&Value>| v.filter(|v| !v.is_null());
+    opt_eq(n(a), n(b))
+}
+
+/// Fields of an editor's patch the user actually changed: drops every entry whose value
+/// equals what the editor loaded (`base`), so a form opened before another device's
+/// edit arrived doesn't write its stale copies of untouched fields back with a fresh
+/// clock (S-7/C114).
+pub fn edited_fields(patch: &Map<String, Value>, base: &Map<String, Value>) -> Map<String, Value> {
+    patch.iter().filter(|(k, v)| !null_eq(Some(v), base.get(*k))).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// Three-way rebase of a whole-record save onto the stored copy (S-7/C114): start from
+/// `current` (what the database holds now, maybe newer than what the editor showed) and
+/// apply only the fields where `edited` differs from `base` (the copy the editor loaded);
+/// a field the editor removed is removed. Fields the user left alone keep the stored
+/// value, so another device's newer edit that arrived meanwhile survives. Non-objects:
+/// `edited` as is.
+pub fn rebase_edit(current: &Value, base: &Value, edited: &Value) -> Value {
+    let (Some(cur), Some(b), Some(e)) = (current.as_object(), base.as_object(), edited.as_object()) else {
+        return edited.clone();
+    };
+    let mut out = cur.clone();
+    let keys: BTreeSet<&String> = b.keys().chain(e.keys()).collect();
+    for k in keys {
+        if null_eq(e.get(k), b.get(k)) {
+            continue;
+        }
+        match e.get(k) {
+            Some(v) => out.insert(k.clone(), v.clone()),
+            None => out.remove(k),
+        };
+    }
+    Value::Object(out)
+}
+
 /// Top-level fields that differ between two JSON objects.
 pub fn field_diffs(local: &Value, remote: &Value) -> Vec<FieldDiff> {
     let empty = Map::new();
@@ -125,6 +164,31 @@ pub fn apply_line_picks(diff: &[DiffLine], keep: &BTreeSet<usize>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stale_editor_save_keeps_the_other_devices_fields() {
+        // S-7/C114: editor opened on v0; the phone's title + severity arrived; the user
+        // changed only the notes.
+        let base = json!({"title": "old", "severity": 3, "notes": "a", "tags": []});
+        let current = json!({"title": "phone", "severity": 4, "notes": "a", "tags": [], "new": 1});
+        let edited = json!({"title": "old", "severity": 3, "notes": "b", "tags": []});
+        assert_eq!(rebase_edit(&current, &base, &edited), json!({"title": "phone", "severity": 4, "notes": "b", "tags": [], "new": 1}));
+        // A field the user cleared is removed; one they set to the same as base stays.
+        let edited = json!({"title": "old", "severity": 3, "tags": []});
+        assert_eq!(rebase_edit(&current, &base, &edited), json!({"title": "phone", "severity": 4, "tags": [], "new": 1}));
+        // Both changed the same field: the user's save wins (it is the newest edit).
+        let edited = json!({"title": "mine", "severity": 3, "notes": "a", "tags": []});
+        assert_eq!(rebase_edit(&current, &base, &edited)["title"], "mine");
+    }
+
+    #[test]
+    fn edited_fields_drops_untouched_entries() {
+        let base: Map<String, Value> = serde_json::from_value(json!({"title": "t", "severity": 3, "steps": [{"id": "1"}]})).unwrap();
+        let patch: Map<String, Value> =
+            serde_json::from_value(json!({"title": "t", "severity": 3.0, "steps": [{"id": "1"}], "notes": null, "start": null, "list": "x"})).unwrap();
+        let out = edited_fields(&patch, &base);
+        assert_eq!(Value::Object(out), json!({"list": "x"}));
+    }
 
     #[test]
     fn fields() {

@@ -162,9 +162,10 @@ export async function createTask(t: NewTask): Promise<Task> {
   return created;
 }
 
-export async function saveEdit(id: string, patch: Record<string, unknown>): Promise<Task> {
+/** `base` = the task as the form loaded it: only fields changed from it are saved (S-7). */
+export async function saveEdit(id: string, patch: Record<string, unknown>, base?: Task): Promise<Task> {
   const before = taskById(id);
-  const t = await api.update(id, patch);
+  const t = await api.update(id, patch, base);
   ensureNotifyPermission(t);
   if (before) showToast(`Saved · ${whereLabel(t)}`, async () => void (await api.replace(id, dataOf(before))));
   await refresh();

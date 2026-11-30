@@ -26,7 +26,7 @@
       name: f.name, subscription: f.subscription, freq: f.freq, interval: Number(f.interval) || 1, start: f.start, next: o && f.start === o.start ? f.next : next, end: f.end, active: f.active,
       template: { kind: f.kind, amount: Number(f.amount) || 0, currency: f.currency, account: f.account, category: f.category, note: f.name },
     };
-    const r = await saveRec<Recurring>("recurring", data, id);
+    const r = await saveRec<Recurring>("recurring", data, id, o);
     if (r) {
       app.guard = null;
       closeSheet();

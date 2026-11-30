@@ -69,7 +69,7 @@ export const api = {
   transactions: (filter: Filter) => call<Tx[]>("transactions", { filter }),
   trends: (month: string) => call<Trends>("trends", { month }),
   /** `draft`: add-screen draft to store in the same call (cleared after a Save). */
-  save: <T>(collection: Coll, data: object, id?: string, draft?: object) => call<T>("save", { collection, id: id ?? null, data, draft: draft ?? null }),
+  save: <T>(collection: Coll, data: object, id?: string, draft?: object, base?: object) => call<T>("save", { collection, id: id ?? null, data, draft: draft ?? null, base: base ?? null }),
   get: <T>(id: string) => call<T | null>("get", { id }),
   remove: (id: string) => call<void>("remove", { id }),
   restore: (id: string) => call<void>("restore", { id }),

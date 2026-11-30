@@ -237,11 +237,17 @@ pub fn create(store: &Store, t: NewTask) -> Result<TaskView> {
     Ok(view(&store.put(TASKS, None, &Value::Object(d))?))
 }
 
-/// Merge `patch` (null removes a field), validate, save.
-pub fn update(store: &Store, id: &str, patch: &Map<String, Value>) -> Result<TaskView> {
+/// Merge `patch` (null removes a field), validate, save. `base` = the task as the editor
+/// loaded it: patch entries equal to it are fields the user didn't touch and keep the
+/// stored value, which may be another device's newer edit pulled meanwhile (S-7/C114).
+pub fn update(store: &Store, id: &str, patch: &Map<String, Value>, base: Option<&Map<String, Value>>) -> Result<TaskView> {
     let r = store.get(id)?.filter(|r| !r.deleted).ok_or_else(|| Error::NotFound(id.into()))?;
     let mut d = normalize(r.data.as_object().cloned().unwrap_or_default());
-    for (k, v) in patch {
+    let patch = match base {
+        Some(b) => selfkit_core::conflict::edited_fields(patch, &normalize(b.clone())),
+        None => patch.clone(),
+    };
+    for (k, v) in &patch {
         if v.is_null() {
             d.remove(k);
         } else {
@@ -555,7 +561,7 @@ mod tests {
         assert_eq!(list(&s, Filter::Active).unwrap().len(), 3);
         let mut p = Map::new();
         p.insert("start".into(), json!("2026-12-25T08:00"));
-        update(&s, &t.id, &p).unwrap();
+        update(&s, &t.id, &p, None).unwrap();
         assert_eq!(list(&s, Filter::Active).unwrap().len(), 3, "editing the date keeps it listed");
         toggle(&s, &t.id, NaiveDate::from_ymd_opt(2026, 11, 15).unwrap().and_hms_opt(12, 0, 0).unwrap()).unwrap();
         assert_eq!((list(&s, Filter::Active).unwrap().len(), list(&s, Filter::Done).unwrap().len()), (2, 1));
@@ -601,12 +607,36 @@ mod tests {
     }
 
     #[test]
+    fn stale_form_saves_only_what_the_user_changed() {
+        // S-7/C114: the form opened on `t`; then a phone edit of the title and severity
+        // arrived. The form sends every field; with `base` only the notes are applied.
+        let s = store();
+        let t = create(&s, NewTask { severity: Some(3), ..nt("pc task") }).unwrap();
+        let mut phone = t.data.clone();
+        phone.insert("title".into(), json!("pc task phone"));
+        phone.insert("severity".into(), json!(4));
+        s.put(TASKS, Some(&t.id), &Value::Object(phone)).unwrap();
+        let base = serde_json::to_value(&t).unwrap().as_object().cloned().unwrap();
+        let p: Map<String, Value> = serde_json::from_value(json!({
+            "title": "pc task", "severity": 3, "notes": "new notes", "start": null, "stop": null,
+            "reminder_min": null, "repeat": null, "list": "inbox", "steps": [], "tags": [], "photos": []
+        }))
+        .unwrap();
+        let out = update(&s, &t.id, &p, Some(&base)).unwrap();
+        assert_eq!((out.data["title"].as_str(), out.data["severity"].as_i64()), (Some("pc task phone"), Some(4)));
+        assert_eq!(out.data["notes"], "new notes");
+        // Without a base (older frontend) the whole form is written, as before.
+        let out = update(&s, &t.id, &p, None).unwrap();
+        assert_eq!(out.data["title"], "pc task");
+    }
+
+    #[test]
     fn patch_null_removes_and_search() {
         let s = store();
         let t = create(&s, NewTask { notes: Some("buy **milk**".into()), reminder_min: Some(10), ..nt("Groceries") }).unwrap();
         let mut p = Map::new();
         p.insert("reminder_min".into(), Value::Null);
-        assert!(!update(&s, &t.id, &p).unwrap().data.contains_key("reminder_min"));
+        assert!(!update(&s, &t.id, &p, None).unwrap().data.contains_key("reminder_min"));
         assert_eq!(search(&s, "groc").unwrap().len(), 1);
         assert_eq!(search(&s, "milk").unwrap().len(), 1);
         // Keys and ids are not task text (C26).
@@ -632,7 +662,7 @@ mod tests {
         let mut p = Map::new();
         p.insert("stage".into(), json!("todo"));
         p.insert("tags".into(), json!([]));
-        let t = update(&s, &t.id, &p).unwrap();
+        let t = update(&s, &t.id, &p, None).unwrap();
         assert!(!t.data.contains_key("stage") && !t.data.contains_key("tags"));
         // v1 status "doing" becomes the Board's Doing column.
         let r = s.put(TASKS, None, &json!({"title": "old", "status": "doing"})).unwrap();

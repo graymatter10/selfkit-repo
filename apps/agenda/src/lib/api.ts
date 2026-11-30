@@ -40,7 +40,7 @@ export function dataOf(t: Task): Record<string, unknown> {
 export const api = {
   list: (filter: "active" | "done" | "all" = "all") => call<Task[]>("list_tasks", { filter }),
   create: (task: NewTask) => call<Task>("create_task", { task }),
-  update: (id: string, patch: Record<string, unknown>) => call<Task>("update_task", { id, patch }),
+  update: (id: string, patch: Record<string, unknown>, base?: Task) => call<Task>("update_task", { id, patch, base: base ?? null }),
   replace: (id: string, data: Record<string, unknown>) => call<Task>("replace_task", { id, data }),
   toggle: (id: string) => call<Task>("toggle_task", { id }),
   get: (id: string) => call<Task | null>("get_task", { id }),

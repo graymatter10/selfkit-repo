@@ -712,6 +712,21 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Desktop change watch (S-7): the highest `lseq`, whether a record written by another
+    /// device (`device_id != me`: a LAN or server pull by the agent, another process) has an
+    /// `lseq` above `since`, and the number of open conflicts. Uses the `lseq` index.
+    pub fn watch_mark(&self, since: i64, me: &str) -> Result<(i64, bool, i64)> {
+        let max: i64 = self.conn.query_row("SELECT COALESCE(MAX(lseq), 0) FROM records", [], |r| r.get(0))?;
+        let foreign = max > since
+            && self
+                .conn
+                .query_row("SELECT 1 FROM records WHERE lseq > ?1 AND device_id != ?2 LIMIT 1", params![since, me], |_| Ok(()))
+                .optional()?
+                .is_some();
+        let conflicts: i64 = self.conn.query_row("SELECT COUNT(*) FROM conflicts", [], |r| r.get(0))?;
+        Ok((max, foreign, conflicts))
+    }
+
     pub fn conflicts(&self) -> Result<Vec<Conflict>> {
         let mut st = self.conn.prepare("SELECT id, remote, remote_rev, source FROM conflicts ORDER BY created_at")?;
         let rows: Vec<(String, String, i64, String)> =
@@ -1089,5 +1104,43 @@ mod tests {
         assert!(merge_is_valid("tasks", &json!({"start": "2026-11-20", "stop": "2026-11-20T09:00"})));
         assert!(!merge_is_valid("sleep_log", &json!({"bed": 10, "wake": 5})));
         assert!(!merge_is_valid("loans", &json!({"amount": 100, "repayments": [{"amount": 60}, {"amount": 50}]})));
+    }
+
+    #[test]
+    fn stale_editor_save_keeps_a_newer_peer_edit() {
+        // S-7/C114: the PC editor opened v0, then the agent pulled the phone's title and
+        // severity; the user changed only the notes. The save rebased on the stored copy
+        // keeps the phone's fields and their clocks; only `notes` gets a new clock.
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let phone = Store::open_in_memory("agenda", "PH", &[]).unwrap();
+        let r0 = pc.put("tasks", None, &json!({"title": "t", "severity": 3, "notes": "a"})).unwrap();
+        phone.apply_peer(&r0).unwrap();
+        let loaded = pc.get(&r0.id).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let p = phone.put("tasks", Some(&r0.id), &json!({"title": "phone", "severity": 4, "notes": "a"})).unwrap();
+        assert_eq!(pc.apply_peer(&p).unwrap(), Applied::Updated);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let edited = json!({"title": "t", "severity": 3, "notes": "b"});
+        let cur = pc.get(&r0.id).unwrap().unwrap();
+        let saved = pc.put("tasks", Some(&r0.id), &crate::conflict::rebase_edit(&cur.data, &loaded.data, &edited)).unwrap();
+        assert_eq!(saved.data, json!({"title": "phone", "severity": 4, "notes": "b"}));
+        assert_eq!(saved.fclock["title"], p.fclock["title"]);
+        assert_eq!(saved.fclock["severity"], p.fclock["severity"]);
+        assert!(saved.fclock["notes"] > p.updated_at);
+        assert_eq!(phone.apply_peer(&saved).unwrap(), Applied::Updated);
+        assert_eq!(phone.get(&r0.id).unwrap().unwrap().data, json!({"title": "phone", "severity": 4, "notes": "b"}));
+    }
+
+    #[test]
+    fn watch_mark_sees_only_other_devices_writes() {
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let r = pc.put("tasks", None, &json!({"t": 1})).unwrap();
+        let (m0, foreign, c) = pc.watch_mark(0, "PC").unwrap();
+        assert!(!foreign && c == 0 && m0 > 0, "own writes don't count");
+        let phone = edit(&r, "PH", json!({"t": 2}), 5);
+        pc.apply_peer(&phone).unwrap();
+        let (m1, foreign, _) = pc.watch_mark(m0, "PC").unwrap();
+        assert!(foreign && m1 > m0);
+        assert!(!pc.watch_mark(m1, "PC").unwrap().1);
     }
 }

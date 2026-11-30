@@ -1,5 +1,8 @@
 # Decisions (newest first)
 
+## 2026-11-30 — Editors save only what the user changed (S-7/C114)
+An editor's save carries the record as the editor loaded it; the backend writes only the fields that differ from it over the stored copy. Reason: a desktop form opened before the agent pulled a phone edit wrote the whole stale record with fresh field clocks, silently reverting the phone's edit everywhere. Not chosen: refusing a save when the stored version is newer (the user would lose their typing) or comparing versions only (no copy of the old data to diff against). Desktop apps also poll their DBs every 3 s (read-only, indexed `lseq`) for records written by another device and emit `data-changed`; not chosen: an IPC event from the agent (the LAN server in core has no per-app hook, and a DB check also covers any other writer).
+
 ## 2026-11-21 — Field merge: maps key by key (R-4); "filled wins" only for records created on both devices (R-5)
 A map field changed on two devices keeps both sides' keys (newer value per shared key), like lists by item id; removed keys can come back (accepted, same as lists; no per-key clocks). An emptied field on a record with shared history is a deliberate change, so the newer clock wins; "filled wins" stays for the same record created independently on two devices (seeded defaults, settings).
 

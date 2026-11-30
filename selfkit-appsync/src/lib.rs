@@ -251,6 +251,11 @@ impl AppSync {
         v
     }
 
+    /// Files of the stores this app syncs (desktop change watch, S-7).
+    pub fn db_paths(&self) -> Vec<PathBuf> {
+        self.store_names().into_iter().map(|n| self.cfg.data_dir.join(format!("{n}.db"))).collect()
+    }
+
     /// Open the stores this app syncs (its own DB and the shared settings DB).
     pub fn open_stores(&self) -> Result<HashMap<String, Store>> {
         let dev = self.device_id()?;

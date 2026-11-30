@@ -344,11 +344,56 @@ pub fn spawn_on_open(app: &AppHandle, h: &SyncHandle) {
         });
         return;
     }
+    spawn_db_watch(app, h);
     let (app, s) = (app.clone(), h.0.clone());
     tauri::async_runtime::spawn(async move {
         let o = s.sync_now(Trigger::Open).await;
         if o.report.pulled > 0 {
             let _ = app.emit("data-changed", ());
+        }
+    });
+}
+
+/// Desktop: the agent (another process) pulls other devices' edits into this app's DBs
+/// over LAN or the server; nothing told the open page, so it showed stale records and an
+/// editor could save them back (S-7/C114). Every 3 s a read-only connection checks for
+/// records written by another device since the last look, or a changed conflict count, and
+/// emits `data-changed` so the screens reload. Own edits (this device id) don't trigger it.
+fn spawn_db_watch(app: &AppHandle, h: &SyncHandle) {
+    let (app, s) = (app.clone(), h.0.clone());
+    std::thread::spawn(move || {
+        let me = s.device_id().unwrap_or_default();
+        let mut open: std::collections::HashMap<std::path::PathBuf, selfkit_core::Store> = Default::default();
+        let mut marks: std::collections::HashMap<std::path::PathBuf, (i64, i64)> = Default::default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut changed = false;
+            for p in s.db_paths() {
+                if !open.contains_key(&p) {
+                    match selfkit_core::Store::open_read_only(&p, "") {
+                        Ok(st) => {
+                            open.insert(p.clone(), st);
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                let since = marks.get(&p).map_or(i64::MAX, |m| m.0);
+                let res = open[&p].watch_mark(since, &me);
+                match res {
+                    Ok((max, foreign, conflicts)) => {
+                        if let Some(&(_, c)) = marks.get(&p) {
+                            changed |= foreign || c != conflicts;
+                        }
+                        marks.insert(p, (max, conflicts));
+                    }
+                    Err(_) => {
+                        open.remove(&p);
+                    }
+                }
+            }
+            if changed {
+                let _ = app.emit("data-changed", ());
+            }
         }
     });
 }
