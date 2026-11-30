@@ -181,7 +181,19 @@ fn build_config(sync: &AppSync, f: &ServerForm) -> Res<Option<ServerConfig>> {
     if url.is_empty() {
         return Ok(None);
     }
-    let old = sync.server_config().map_err(e)?;
+    // Check the form before touching secure storage, so typos get a real answer (L4).
+    if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+        return Err("The Postgres connection must start with postgres://".into());
+    }
+    if !f.s3_endpoint.trim().is_empty() && !(f.s3_endpoint.trim().starts_with("https://") || f.s3_endpoint.trim().starts_with("http://")) {
+        return Err("The S3 endpoint must start with https://".into());
+    }
+    if !f.s3_endpoint.trim().is_empty() && f.s3_bucket.trim().is_empty() {
+        return Err("Enter the S3 bucket.".into());
+    }
+    // Unreadable secure storage only means "no saved password to keep" here; saving
+    // reports the storage problem itself.
+    let old = sync.server_config().unwrap_or(None);
     let old_pw = old.as_ref().and_then(|c| {
         let rest = c.pg_url.split_once("://")?.1;
         let auth = rest.split_once('@')?.0;
@@ -246,15 +258,24 @@ pub async fn sync_unlock(h: State<'_, SyncHandle>, secret: String, recovery: boo
     })
 }
 
+/// Returns whether the server already has the new passphrase (R-6); false = it gets it on
+/// the next server pass (no server reachable now, or none set up).
 #[tauri::command]
-pub fn sync_change_passphrase(h: State<'_, SyncHandle>, old: String, new: String) -> Res<()> {
+pub async fn sync_change_passphrase(h: State<'_, SyncHandle>, old: String, new: String) -> Res<bool> {
     if new.chars().count() < 12 {
         return Err("Use at least 12 characters.".into());
     }
-    h.0.change_passphrase(&old, &new).map_err(|err| match err {
-        selfkit_core::Error::BadKey => "The current passphrase is wrong.".to_string(),
-        other => crate::explain(&other),
-    })
+    let s = h.0.clone();
+    // Argon2 twice: off the async runtime's worker.
+    let s2 = s.clone();
+    tauri::async_runtime::spawn_blocking(move || s2.change_passphrase(&old, &new))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|err| match err {
+            selfkit_core::Error::BadKey => "The current passphrase is wrong.".to_string(),
+            other => crate::explain(&other),
+        })?;
+    Ok(s.publish_keyfile().await.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -280,7 +301,10 @@ pub fn default_handle(app: &str, data_dir: std::path::PathBuf) -> selfkit_core::
     #[cfg(all(target_os = "android", feature = "android"))]
     let secrets: Arc<dyn crate::SecretStore> = Arc::new(crate::android::secrets(&data_dir));
     #[cfg(not(target_os = "android"))]
-    let secrets: Arc<dyn crate::SecretStore> = Arc::new(crate::secrets::KeychainSecrets);
+    let secrets: Arc<dyn crate::SecretStore> = Arc::new(crate::secrets::KeychainOrFile {
+        keychain: crate::secrets::KeychainSecrets,
+        file: crate::secrets::FileSecrets::new(data_dir.join("sync").join("secrets.json"), None),
+    });
     #[cfg(all(target_os = "android", not(feature = "android")))]
     let secrets: Arc<dyn crate::SecretStore> = Arc::new(crate::secrets::FileSecrets::new(data_dir.join("sync").join("secrets.json"), None));
     let cfg = crate::AppSyncConfig::new(app, data_dir, secrets);
@@ -296,8 +320,18 @@ pub fn spawn_on_open(app: &AppHandle, h: &SyncHandle) {
         let (app, s) = (app.clone(), h.0.clone());
         std::thread::spawn(move || {
             let mut seen = s.state().last.map(|l| l.finished_at).unwrap_or(0);
+            // Shared settings adopted from a sibling app (SelfkitMirror.pullSettings →
+            // JNI settings_adopt) bump this marker; the page reloads like after a pass (C16).
+            let marker = crate::settings_adopted_marker(&s.config().data_dir);
+            let read_marker = || std::fs::read_to_string(&marker).unwrap_or_default();
+            let mut adopted = read_marker();
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3));
+                let now = read_marker();
+                if now != adopted {
+                    adopted = now;
+                    let _ = app.emit("data-changed", ());
+                }
                 if let Some(l) = s.state().last
                     && l.finished_at > seen
                 {
@@ -310,11 +344,56 @@ pub fn spawn_on_open(app: &AppHandle, h: &SyncHandle) {
         });
         return;
     }
+    spawn_db_watch(app, h);
     let (app, s) = (app.clone(), h.0.clone());
     tauri::async_runtime::spawn(async move {
         let o = s.sync_now(Trigger::Open).await;
         if o.report.pulled > 0 {
             let _ = app.emit("data-changed", ());
+        }
+    });
+}
+
+/// Desktop: the agent (another process) pulls other devices' edits into this app's DBs
+/// over LAN or the server; nothing told the open page, so it showed stale records and an
+/// editor could save them back (S-7/C114). Every 3 s a read-only connection checks for
+/// records written by another device since the last look, or a changed conflict count, and
+/// emits `data-changed` so the screens reload. Own edits (this device id) don't trigger it.
+fn spawn_db_watch(app: &AppHandle, h: &SyncHandle) {
+    let (app, s) = (app.clone(), h.0.clone());
+    std::thread::spawn(move || {
+        let me = s.device_id().unwrap_or_default();
+        let mut open: std::collections::HashMap<std::path::PathBuf, selfkit_core::Store> = Default::default();
+        let mut marks: std::collections::HashMap<std::path::PathBuf, (i64, i64)> = Default::default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut changed = false;
+            for p in s.db_paths() {
+                if !open.contains_key(&p) {
+                    match selfkit_core::Store::open_read_only(&p, "") {
+                        Ok(st) => {
+                            open.insert(p.clone(), st);
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                let since = marks.get(&p).map_or(i64::MAX, |m| m.0);
+                let res = open[&p].watch_mark(since, &me);
+                match res {
+                    Ok((max, foreign, conflicts)) => {
+                        if let Some(&(_, c)) = marks.get(&p) {
+                            changed |= foreign || c != conflicts;
+                        }
+                        marks.insert(p, (max, conflicts));
+                    }
+                    Err(_) => {
+                        open.remove(&p);
+                    }
+                }
+            }
+            if changed {
+                let _ = app.emit("data-changed", ());
+            }
         }
     });
 }

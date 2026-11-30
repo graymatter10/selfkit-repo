@@ -1,6 +1,8 @@
 //! Periodic sync of every app DB in the shared data folder (every 5 min, or
 //! on `sync_now`). Needs the data key (keychain or SELFKIT_DATA_KEY) and a
-//! Postgres URL (SELFKIT_PG_URL or keychain). Without them it idles.
+//! Postgres URL (SELFKIT_PG_URL or keychain). Without them it idles. Secrets come from
+//! the keychain, or from the apps' shared `<data_dir>/sync/secrets.json` on a desktop
+//! without a keychain service (C96).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +22,7 @@ fn interval() -> Duration {
 pub fn data_key() -> Result<Option<SecretKey>> {
     let b64 = match std::env::var("SELFKIT_DATA_KEY") {
         Ok(v) => Some(v),
-        Err(_) => keychain::get(keychain::DATA_KEY).unwrap_or(None),
+        Err(_) => keychain::get_or_file(keychain::DATA_KEY).unwrap_or(None),
     };
     b64.map(|s| {
         let raw = base64::engine::general_purpose::STANDARD.decode(s.trim()).context("data key base64")?;
@@ -30,7 +32,7 @@ pub fn data_key() -> Result<Option<SecretKey>> {
 }
 
 fn pg_url() -> Option<String> {
-    std::env::var("SELFKIT_PG_URL").ok().or_else(|| keychain::get(keychain::PG_URL).ok().flatten())
+    std::env::var("SELFKIT_PG_URL").ok().or_else(|| keychain::get_or_file(keychain::PG_URL).ok().flatten())
 }
 
 async fn sync_all(key: &SecretKey, url: &str) -> Result<(SyncReport, Option<i64>)> {
@@ -91,8 +93,14 @@ pub async fn run(shared: Arc<Shared>) {
 }
 
 fn device_name() -> String {
-    std::env::var("SELFKIT_DEVICE_NAME")
+    // The name set on this PC's Sync page (shared `sync/settings.json`) wins, so the agent
+    // and the apps announce the same device id under one name (S-6: it flipped between the
+    // agent's name and the hostname).
+    let set = std::fs::read_to_string(selfkit_core::paths::data_dir().join("sync").join("settings.json"))
         .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("device_name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned));
+    set.or_else(|| std::env::var("SELFKIT_DEVICE_NAME").ok())
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .filter(|s| !s.is_empty())

@@ -55,8 +55,8 @@ fn create_task(app: AppHandle, state: State<AppState>, task: tasks::NewTask) -> 
 }
 
 #[tauri::command]
-fn update_task(app: AppHandle, state: State<AppState>, id: String, patch: Map<String, Value>) -> Res<tasks::TaskView> {
-    let t = tasks::update(&state.store.lock().unwrap(), &id, &patch).map_err(e)?;
+fn update_task(app: AppHandle, state: State<AppState>, id: String, patch: Map<String, Value>, base: Option<Map<String, Value>>) -> Res<tasks::TaskView> {
+    let t = tasks::update(&state.store.lock().unwrap(), &id, &patch, base.as_ref()).map_err(e)?;
     changed(&app, Some(&t), None);
     Ok(t)
 }
@@ -212,11 +212,11 @@ fn ext_for(mime: &str) -> &'static str {
 // ---- .ics ----
 
 #[tauri::command]
-fn ics_export(state: State<AppState>, include_done: bool) -> Res<String> {
+fn ics_export(app: AppHandle, state: State<AppState>, include_done: bool) -> Res<String> {
     let store = state.store.lock().unwrap();
     let filter = if include_done { tasks::Filter::All } else { tasks::Filter::Active };
     let list = tasks::list(&store, filter).map_err(e)?;
-    Ok(ics::export(&list, &tasks::lists(&store).map_err(e)?))
+    Ok(ics::export(&list, &tasks::lists(&store).map_err(e)?, &app.package_info().version.to_string()))
 }
 
 #[tauri::command]
@@ -299,6 +299,10 @@ fn startup_notice(state: State<AppState>) -> Option<String> {
 /// Test hook for screenshots/automation: AGENDA_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
+    // Release builds ignore it: a variable left from testing must not drive the app (C110).
+    if selfkit_appsync::release_build() {
+        return None;
+    }
     std::env::var("AGENDA_DEMO").ok()
 }
 
@@ -310,7 +314,12 @@ mod reminders {
 
     fn fire_at_utc(t: &tasks::TaskView) -> Option<chrono::DateTime<chrono::Utc>> {
         let local = tasks::reminder_at(t)?;
-        Local.from_local_datetime(&local).earliest().map(|d| d.with_timezone(&chrono::Utc))
+        // A time in the spring-forward gap doesn't exist: fire an hour later instead of never (C24).
+        Local
+            .from_local_datetime(&local)
+            .earliest()
+            .or_else(|| Local.from_local_datetime(&(local + chrono::Duration::hours(1))).earliest())
+            .map(|d| d.with_timezone(&chrono::Utc))
     }
 
     pub fn body(t: &tasks::TaskView) -> String {
@@ -341,6 +350,7 @@ mod reminders {
             .id(id)
             .title(title(t))
             .body(body(t))
+            .icon("ic_stat_agenda") // monochrome checkbox, res/drawable/ic_stat_agenda.xml (P3)
             .schedule(Schedule::At { date, repeating: false, allow_while_idle: true })
             .show();
         if let Err(err) = r {
@@ -400,6 +410,7 @@ mod reminders {
             .id(FOCUS_NOTIFICATION)
             .title(title)
             .body(body)
+            .icon("ic_stat_agenda") // monochrome checkbox, res/drawable/ic_stat_agenda.xml (P3)
             .schedule(Schedule::At { date, repeating: false, allow_while_idle: true })
             .show();
         if let Err(err) = r {

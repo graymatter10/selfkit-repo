@@ -196,18 +196,49 @@ fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<Record> {
     })
 }
 
-/// New field clocks after a local edit: fields whose value changed get `now`.
+/// New field clocks after a local edit: fields whose value changed get `now`. A field
+/// without a clock that did not change (record written before field clocks, or by an
+/// older build) gets the old record's `updated_at`, not `now`, so a field merge doesn't
+/// count it as changed on this side (C1).
 fn stamp_clocks(old: Option<&Record>, data: &Value, now: i64) -> std::collections::BTreeMap<String, i64> {
     let mut clock = old.map(|o| o.fclock.clone()).unwrap_or_default();
     let empty = serde_json::Map::new();
     let old_obj = old.and_then(|o| o.data.as_object()).unwrap_or(&empty);
     let new_obj = data.as_object().unwrap_or(&empty);
     for k in old_obj.keys().chain(new_obj.keys()) {
-        if !crate::conflict::opt_eq(old_obj.get(k), new_obj.get(k)) || !clock.contains_key(k) {
+        if !crate::conflict::opt_eq(old_obj.get(k), new_obj.get(k)) {
             clock.insert(k.clone(), now);
+        } else if !clock.contains_key(k) {
+            clock.insert(k.clone(), old.map_or(now, |o| o.updated_at.min(now)));
         }
     }
     clock
+}
+
+/// Cross-field rules of the apps' own validation that an automatic field merge must
+/// keep (C20): Agenda `tasks` stop not before start (and no stop without a start), Dusk
+/// `sleep_log` wake after bed and at most 20 h later, Hisab `loans` repayments not more
+/// than the amount. Keep in sync with tasks.rs / dusk data.rs / hisab model.rs.
+fn merge_is_valid(collection: &str, v: &Value) -> bool {
+    match collection {
+        "tasks" => {
+            let when = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| if s.len() == 10 { format!("{s}T00:00") } else { s.to_string() });
+            match (when("start"), when("stop")) {
+                (None, Some(_)) => false,
+                (Some(a), Some(b)) => b >= a,
+                _ => true,
+            }
+        }
+        "sleep_log" => match (v.get("bed").and_then(Value::as_i64), v.get("wake").and_then(Value::as_i64)) {
+            (Some(b), Some(w)) => w > b && w - b <= 20 * 3_600_000,
+            _ => true,
+        },
+        "loans" => {
+            let paid: f64 = v.get("repayments").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.get("amount").and_then(Value::as_f64)).sum()).unwrap_or(0.0);
+            v.get("amount").and_then(Value::as_f64).is_none_or(|amount| paid <= amount + 0.005)
+        }
+        _ => true,
+    }
 }
 
 /// Merge two versions of a list field changed on both devices: items (objects with an
@@ -224,6 +255,27 @@ fn union_lists(newer: &[Value], older: &[Value]) -> Value {
         }
     }
     Value::Array(out)
+}
+
+/// Both devices changed the same map field (Chrono `categories`, Hisab `rates.manual`,
+/// settings `shortcuts`): keep every key; a key both maps hold with different values takes
+/// the newer side's value (nested maps the same way). A key removed on one side comes back,
+/// like an item removed from a list (R-4).
+fn union_objects(newer: &serde_json::Map<String, Value>, older: &serde_json::Map<String, Value>) -> Value {
+    let mut out = newer.clone();
+    for (k, ov) in older {
+        match (out.get(k), ov) {
+            (None, _) => {
+                out.insert(k.clone(), ov.clone());
+            }
+            (Some(Value::Object(n)), Value::Object(o)) => {
+                let v = union_objects(n, o);
+                out.insert(k.clone(), v);
+            }
+            _ => {}
+        }
+    }
+    Value::Object(out)
 }
 
 impl Store {
@@ -245,6 +297,16 @@ impl Store {
     pub fn open_read_only(path: impl AsRef<Path>, app: &str) -> Result<Self> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A DB not yet opened by a build with field clocks (core/003) has no `fclock`
+        // column; a temp view with an empty one keeps every query working (C8).
+        let (cols, has_fclock): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(name='fclock'), 0) FROM pragma_table_info('records')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if cols > 0 && has_fclock == 0 {
+            conn.execute_batch("CREATE TEMP VIEW records AS SELECT rowid AS rowid, *, '{}' AS fclock FROM main.records;")?;
+        }
         Ok(Self { conn, app: app.into(), device_id: String::new() })
     }
 
@@ -484,8 +546,8 @@ impl Store {
     /// clocks and the last version both share (from `hist`): a field changed on one side
     /// only takes that side; a field changed on both takes the newer change, lists are
     /// combined (`union_lists`). `None` = leave it to the user: a deletion, long text
-    /// changed on both (line merge on the conflict screen), records without clocks
-    /// (written by older builds), or an exact tie.
+    /// changed on both (line merge on the conflict screen), a side without clocks
+    /// (written by an older build), or an exact tie.
     pub fn field_merge(local: &Record, remote: &Record) -> Option<Value> {
         if local.deleted || remote.deleted || local.collection != remote.collection {
             return None;
@@ -494,7 +556,9 @@ impl Store {
         // anyway (each whole record counts as changed at its own time), so the first
         // sync of a new device never shows a settings conflict.
         let settings = local.collection == crate::settings::COLLECTION;
-        if local.fclock.is_empty() && remote.fclock.is_empty() && !settings {
+        // One side without clocks (older build, or an edit made before the upgrade) would
+        // count all its fields as unchanged and lose them silently: ask instead (C2).
+        if (local.fclock.is_empty() || remote.fclock.is_empty()) && !settings {
             return None;
         }
         let (l, r) = (local.data.as_object()?, remote.data.as_object()?);
@@ -527,10 +591,17 @@ impl Store {
                 pick(lv, &mut out);
             } else if cr && !cl {
                 pick(rv, &mut out);
-            } else if empty(lv) != empty(rv) {
-                // Filled on one side, empty on the other (typical when the same record
-                // was created on two devices): keep what was filled in.
+            } else if empty(lv) != empty(rv) && (base == 0 || tl == tr) {
+                // Filled on one side, empty on the other, for a record created on two
+                // devices (no shared history): keep what was filled in. With a shared
+                // history an emptied field is a deliberate change (undone completion,
+                // cleared note) and the newer clock wins below, even when empty (R-5).
                 pick(if empty(lv) { rv } else { lv }, &mut out);
+            } else if empty(lv) != empty(rv) {
+                pick(if tl > tr { lv } else { rv }, &mut out);
+            } else if let (Some(Value::Object(a)), Some(Value::Object(b))) = (lv, rv) {
+                let v = if tl >= tr { union_objects(a, b) } else { union_objects(b, a) };
+                out.insert(k.clone(), v);
             } else if let (Some(Value::Array(a)), Some(Value::Array(b))) = (lv, rv) {
                 let v = if tl >= tr { union_lists(a, b) } else { union_lists(b, a) };
                 out.insert(k.clone(), v);
@@ -544,7 +615,10 @@ impl Store {
                 return None;
             }
         }
-        Some(Value::Object(out))
+        // Fields merged one by one can break a rule that spans several fields; such a
+        // result goes to the conflict screen instead (C20).
+        let v = Value::Object(out);
+        merge_is_valid(&local.collection, &v).then_some(v)
     }
 
     /// An open conflict whose other version is now part of an incoming record's
@@ -576,6 +650,7 @@ impl Store {
                 if l.ver() != remote.ver() {
                     self.merge_hist(&l, remote)?;
                 }
+                self.clear_superseded_conflict(remote)?;
                 self.conn.execute(
                     "UPDATE records SET base_rev=?2, dirty=?3 WHERE id=?1",
                     params![l.id, rev, still_dirty as i64],
@@ -607,9 +682,14 @@ impl Store {
                 self.write_foreign(inc, true, 0)?;
                 Ok(Applied::Inserted)
             }
-            Some((l, _, _)) if l.ver() == inc.ver() || l.hist.contains(&inc.ver()) => Ok(Applied::Unchanged),
+            Some((l, _, _)) if l.ver() == inc.ver() || l.hist.contains(&inc.ver()) => {
+                // Already have it; a conflict it settles (it holds the other side) is moot.
+                self.clear_superseded_conflict(inc)?;
+                Ok(Applied::Unchanged)
+            }
             Some((l, _, _)) if l.same_content(inc) => {
                 self.merge_hist(&l, inc)?;
+                self.clear_superseded_conflict(inc)?;
                 Ok(Applied::Unchanged)
             }
             Some((l, _, base)) if inc.hist.contains(&l.ver()) => {
@@ -638,6 +718,21 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Desktop change watch (S-7): the highest `lseq`, whether a record written by another
+    /// device (`device_id != me`: a LAN or server pull by the agent, another process) has an
+    /// `lseq` above `since`, and the number of open conflicts. Uses the `lseq` index.
+    pub fn watch_mark(&self, since: i64, me: &str) -> Result<(i64, bool, i64)> {
+        let max: i64 = self.conn.query_row("SELECT COALESCE(MAX(lseq), 0) FROM records", [], |r| r.get(0))?;
+        let foreign = max > since
+            && self
+                .conn
+                .query_row("SELECT 1 FROM records WHERE lseq > ?1 AND device_id != ?2 LIMIT 1", params![since, me], |_| Ok(()))
+                .optional()?
+                .is_some();
+        let conflicts: i64 = self.conn.query_row("SELECT COUNT(*) FROM conflicts", [], |r| r.get(0))?;
+        Ok((max, foreign, conflicts))
+    }
+
     pub fn conflicts(&self) -> Result<Vec<Conflict>> {
         let mut st = self.conn.prepare("SELECT id, remote, remote_rev, source FROM conflicts ORDER BY created_at")?;
         let rows: Vec<(String, String, i64, String)> =
@@ -651,11 +746,8 @@ impl Store {
     }
 
     pub fn resolve_conflict(&self, id: &str, how: Resolution) -> Result<()> {
-        let (remote_json, remote_rev, source): (String, i64, String) = self.conn.query_row(
-            "SELECT remote, remote_rev, source FROM conflicts WHERE id=?",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (remote_json, remote_rev): (String, i64) =
+            self.conn.query_row("SELECT remote, remote_rev FROM conflicts WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let remote: Record = serde_json::from_str(&remote_json)?;
         let local = self.get(id)?.ok_or_else(|| Error::NotFound(id.into()))?;
         // Field clocks of the result: the winning side's, edits made here now are "now".
@@ -698,8 +790,11 @@ impl Store {
         db.execute("UPDATE records SET hist = sk_hist_push(hist, ?2) WHERE id=?1", params![id, remote.ver()])?;
         match how {
             Resolution::KeepRemote => {
-                // A peer's version isn't on the server yet, so it must be pushed.
-                let dirty = source == "peer";
+                // The other side's content as a new version by this device, whose history
+                // holds both sides: the other device (which may have the same conflict
+                // open) fast-forwards to it and its conflict clears. Kept under the other
+                // device's version id, the LAN echo filter never sent it back and a server
+                // copy wasn't pushed, so that device kept asking (S-10/C115).
                 let mut hist: Vec<String> = remote.hist.clone();
                 let local_hist: String = db.query_row("SELECT hist FROM records WHERE id=?", [id], |r| r.get(0))?;
                 for v in serde_json::from_str::<Vec<String>>(&local_hist).unwrap_or_default() {
@@ -708,11 +803,14 @@ impl Store {
                     }
                 }
                 let hist = hist_push(&serde_json::to_string(&hist)?, &remote.ver());
+                // The trigger keeps an explicitly set history, so add the new version here.
+                let at = now.max(remote.updated_at.max(local.updated_at) + 1);
+                let hist = hist_push(&hist, &format!("{at}:{}", self.device_id));
                 db.execute(
                     "UPDATE records SET collection=?2, data=?3, updated_at=?4, tz_offset=?5, device_id=?6, deleted=?7,
-                     dirty=?8, base_rev=?9, hist=?10 WHERE id=?1",
-                    params![id, remote.collection, remote.data.to_string(), remote.updated_at, remote.tz_offset,
-                        remote.device_id, remote.deleted as i64, dirty as i64, remote_rev, hist],
+                     dirty=1, base_rev=?8, hist=?9 WHERE id=?1",
+                    params![id, remote.collection, remote.data.to_string(), at, remote.tz_offset,
+                        self.device_id, remote.deleted as i64, remote_rev, hist],
                 )?;
             }
             Resolution::KeepLocal => {
@@ -739,12 +837,19 @@ impl Store {
     /// Bundle import: insert if missing or older locally ("newer wins"); marked dirty
     /// so it gets pushed. Returns true if written.
     pub fn import_record(&self, r: &Record) -> Result<bool> {
-        let local_ts: Option<i64> =
-            self.conn.query_row("SELECT updated_at FROM records WHERE id=?", [&r.id], |x| x.get(0)).optional()?;
-        if matches!(local_ts, Some(t) if t >= r.updated_at) {
+        let old = self.get(&r.id)?;
+        if matches!(&old, Some(o) if o.updated_at >= r.updated_at) {
             return Ok(false);
         }
-        self.write_local(r)?;
+        // Fields that differ from this device's copy count as changed at the bundle's
+        // time (newer than any shared base), so a later field merge keeps the restored
+        // values instead of seeing them as unchanged (C3). A record new to this device
+        // keeps the bundle's clocks when it has them.
+        let mut rec = r.clone();
+        if old.is_some() || rec.fclock.is_empty() {
+            rec.fclock = stamp_clocks(old.as_ref(), &r.data, r.updated_at);
+        }
+        self.write_local(&rec)?;
         Ok(true)
     }
 
@@ -910,4 +1015,198 @@ mod tests {
         assert!(a.dirty(10).unwrap().iter().any(|(r, _)| r.id == r0.id), "peer data must still go to the server");
     }
 
+    fn plain(data: Value, at: i64, clocks: &[(&str, i64)], hist: &[&str]) -> Record {
+        Record {
+            id: "r".into(),
+            collection: "tasks".into(),
+            data,
+            updated_at: at,
+            tz_offset: 0,
+            device_id: "X".into(),
+            deleted: false,
+            hist: hist.iter().map(|h| h.to_string()).collect(),
+            fclock: clocks.iter().map(|(k, t)| (k.to_string(), *t)).collect(),
+        }
+    }
+
+    #[test]
+    fn clockless_record_first_edit_stamps_only_changed_fields() {
+        // C1: a record from before field clocks; editing the title must not mark `due` as changed.
+        let old = plain(json!({"title": "a", "due": "x"}), 100, &[], &["100:A"]);
+        let c = stamp_clocks(Some(&old), &json!({"title": "b", "due": "x"}), 200);
+        assert_eq!((c["title"], c["due"]), (200, 100));
+        // Both devices edit a different field first after upgrading -> both edits survive.
+        let mut local = plain(json!({"title": "phone", "due": "x"}), 200, &[], &["100:A", "200:A"]);
+        local.fclock = stamp_clocks(Some(&old), &local.data, 200);
+        let mut remote = plain(json!({"title": "a", "due": "y"}), 300, &[], &["100:A", "300:B"]);
+        remote.fclock = stamp_clocks(Some(&old), &remote.data, 300);
+        assert_eq!(Store::field_merge(&local, &remote), Some(json!({"title": "phone", "due": "y"})));
+    }
+
+    #[test]
+    fn one_side_without_clocks_is_a_conflict() {
+        // C2: an edit from an older build (no clocks) must not lose to the clocked side.
+        let local = plain(json!({"title": "old build edit", "due": "x"}), 200, &[], &["100:A", "200:A"]);
+        let remote = plain(json!({"title": "a", "due": "y"}), 300, &[("title", 100), ("due", 300)], &["100:A", "300:B"]);
+        assert_eq!(Store::field_merge(&local, &remote), None);
+        assert_eq!(Store::field_merge(&remote, &local), None);
+    }
+
+    #[test]
+    fn imported_fields_count_as_changed() {
+        // C3: restoring an older bundle's values stamps the differing fields with the bundle time.
+        let s = store();
+        let r = s.put("tasks", None, &json!({"title": "now", "due": "x"})).unwrap();
+        let mut b = r.clone();
+        b.data = json!({"title": "restored", "due": "x"});
+        b.updated_at = r.updated_at + 1000;
+        b.fclock.clear();
+        assert!(s.import_record(&b).unwrap());
+        let got = s.get(&r.id).unwrap().unwrap();
+        assert_eq!(got.fclock["title"], b.updated_at);
+        assert_eq!(got.fclock["due"], r.fclock["due"]);
+    }
+    #[test]
+    fn read_only_without_field_clocks() {
+        // C8: another app's DB from before core/003 (no `fclock` column) still reads.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("old.db");
+        let id = {
+            let s = Store::open(&p, "chrono", "d", &[]).unwrap();
+            let r = s.put("settings", None, &json!({"exclude": ["x"]})).unwrap();
+            s.conn().execute_batch("ALTER TABLE records DROP COLUMN fclock;").unwrap();
+            r.id
+        };
+        let ro = Store::open_read_only(&p, "chrono").unwrap();
+        let r = ro.get(&id).unwrap().unwrap();
+        assert_eq!((r.data["exclude"][0].as_str(), r.fclock.is_empty()), (Some("x"), true));
+        assert_eq!(ro.list("settings", 10, 0).unwrap().len(), 1);
+    }
+    #[test]
+    fn maps_merge_key_by_key() {
+        // R-4: phone maps "slack", PC (later) maps "anki"; both keep their keys.
+        let local = plain(json!({"categories": {"code": "work", "slack": "chat"}}), 200, &[("categories", 200)], &["100:A", "200:A"]);
+        let remote = plain(json!({"categories": {"code": "dev", "anki": "study"}}), 300, &[("categories", 300)], &["100:A", "300:B"]);
+        let want = json!({"categories": {"code": "dev", "slack": "chat", "anki": "study"}});
+        assert_eq!(Store::field_merge(&local, &remote), Some(want.clone()));
+        assert_eq!(Store::field_merge(&remote, &local), Some(want));
+    }
+    #[test]
+    fn emptied_field_with_shared_history_newer_wins() {
+        // R-5: B completed at 200; A undid a completion later (300): the task stays open.
+        let local = plain(json!({"title": "t", "done_at": null}), 300, &[("done_at", 300)], &["100:A", "300:A"]);
+        let remote = plain(json!({"title": "t", "done_at": "2026-11-20T09:00"}), 200, &[("done_at", 200)], &["100:A", "200:B"]);
+        assert_eq!(Store::field_merge(&local, &remote), Some(json!({"title": "t", "done_at": null})));
+        assert_eq!(Store::field_merge(&remote, &local), Some(json!({"title": "t", "done_at": null})));
+        // Created on both devices (no shared history): what was filled in is kept.
+        let a = plain(json!({"note": ""}), 300, &[("note", 300)], &["300:A"]);
+        let b = plain(json!({"note": "text"}), 200, &[("note", 200)], &["200:B"]);
+        assert_eq!(Store::field_merge(&a, &b), Some(json!({"note": "text"})));
+    }
+    #[test]
+    fn merge_that_breaks_a_cross_field_rule_is_a_conflict() {
+        // C20: phone moves the task to Fri 10-11, PC (later) sets stop Thu 12:00.
+        let base = |c: &[(&str, i64)], h: &str, data: Value, at: i64| plain(data, at, c, &["100:A", h]);
+        let local = base(&[("start", 200), ("stop", 200)], "200:A", json!({"title": "t", "start": "2026-11-20T10:00", "stop": "2026-11-20T11:00"}), 200);
+        let remote = base(&[("start", 100), ("stop", 300)], "300:B", json!({"title": "t", "start": "2026-11-18T10:00", "stop": "2026-11-19T12:00"}), 300);
+        assert_eq!(Store::field_merge(&local, &remote), None);
+        assert!(merge_is_valid("tasks", &json!({"start": "2026-11-20", "stop": "2026-11-20T09:00"})));
+        assert!(!merge_is_valid("sleep_log", &json!({"bed": 10, "wake": 5})));
+        assert!(!merge_is_valid("loans", &json!({"amount": 100, "repayments": [{"amount": 60}, {"amount": 50}]})));
+    }
+
+    #[test]
+    fn stale_editor_save_keeps_a_newer_peer_edit() {
+        // S-7/C114: the PC editor opened v0, then the agent pulled the phone's title and
+        // severity; the user changed only the notes. The save rebased on the stored copy
+        // keeps the phone's fields and their clocks; only `notes` gets a new clock.
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let phone = Store::open_in_memory("agenda", "PH", &[]).unwrap();
+        let r0 = pc.put("tasks", None, &json!({"title": "t", "severity": 3, "notes": "a"})).unwrap();
+        phone.apply_peer(&r0).unwrap();
+        let loaded = pc.get(&r0.id).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let p = phone.put("tasks", Some(&r0.id), &json!({"title": "phone", "severity": 4, "notes": "a"})).unwrap();
+        assert_eq!(pc.apply_peer(&p).unwrap(), Applied::Updated);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let edited = json!({"title": "t", "severity": 3, "notes": "b"});
+        let cur = pc.get(&r0.id).unwrap().unwrap();
+        let saved = pc.put("tasks", Some(&r0.id), &crate::conflict::rebase_edit(&cur.data, &loaded.data, &edited)).unwrap();
+        assert_eq!(saved.data, json!({"title": "phone", "severity": 4, "notes": "b"}));
+        assert_eq!(saved.fclock["title"], p.fclock["title"]);
+        assert_eq!(saved.fclock["severity"], p.fclock["severity"]);
+        assert!(saved.fclock["notes"] > p.updated_at);
+        assert_eq!(phone.apply_peer(&saved).unwrap(), Applied::Updated);
+        assert_eq!(phone.get(&r0.id).unwrap().unwrap().data, json!({"title": "phone", "severity": 4, "notes": "b"}));
+    }
+
+    #[test]
+    fn watch_mark_sees_only_other_devices_writes() {
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let r = pc.put("tasks", None, &json!({"t": 1})).unwrap();
+        let (m0, foreign, c) = pc.watch_mark(0, "PC").unwrap();
+        assert!(!foreign && c == 0 && m0 > 0, "own writes don't count");
+        let phone = edit(&r, "PH", json!({"t": 2}), 5);
+        pc.apply_peer(&phone).unwrap();
+        let (m1, foreign, _) = pc.watch_mark(m0, "PC").unwrap();
+        assert!(foreign && m1 > m0);
+        assert!(!pc.watch_mark(m1, "PC").unwrap().1);
+    }
+
+    #[test]
+    fn keep_b_clears_the_conflict_on_the_other_device() {
+        // S-10/C115: same notes line edited on PC and phone; the PC keeps the phone's
+        // version. The result is a new version by the PC (so the LAN echo filter sends it
+        // to the phone) whose history holds both sides; the phone's conflict clears.
+        let pc = Store::open_in_memory("agenda", "PC", &[]).unwrap();
+        let phone = Store::open_in_memory("agenda", "PH", &[]).unwrap();
+        let r0 = pc.put("tasks", None, &json!({"notes": "a\nbeta line"})).unwrap();
+        phone.apply_peer(&r0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let xc = pc.put("tasks", Some(&r0.id), &json!({"notes": "a\nbeta line C3"})).unwrap();
+        let xp = phone.put("tasks", Some(&r0.id), &json!({"notes": "a\nbeta line P3"})).unwrap();
+        assert_eq!(pc.apply_peer(&xp).unwrap(), Applied::Conflict);
+        assert_eq!(phone.apply_peer(&xc).unwrap(), Applied::Conflict);
+        pc.resolve_conflict(&r0.id, Resolution::KeepRemote).unwrap();
+        let kept = pc.get(&r0.id).unwrap().unwrap();
+        assert_eq!((kept.data.clone(), kept.device_id.as_str()), (xp.data.clone(), "PC"));
+        assert!(kept.hist.contains(&xp.ver()) && kept.hist.contains(&xc.ver()));
+        assert!(pc.dirty(10).unwrap().iter().any(|(r, _)| r.id == r0.id), "the resolution must travel");
+        // Same content as the phone's own version: histories merge, the conflict clears.
+        assert_eq!(phone.apply_peer(&kept).unwrap(), Applied::Unchanged);
+        assert!(phone.conflicts().unwrap().is_empty());
+        assert_eq!(phone.get(&r0.id).unwrap().unwrap().data, xp.data);
+
+        // Delete on the PC vs edit on the phone; the phone keeps the PC's delete.
+        let r1 = pc.put("tasks", None, &json!({"t": 1})).unwrap();
+        phone.apply_peer(&r1).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pc.delete(&r1.id).unwrap();
+        let del = pc.get(&r1.id).unwrap().unwrap();
+        let ed = phone.put("tasks", Some(&r1.id), &json!({"t": 2})).unwrap();
+        assert_eq!(phone.apply_peer(&del).unwrap(), Applied::Conflict);
+        assert_eq!(pc.apply_peer(&ed).unwrap(), Applied::Conflict);
+        phone.resolve_conflict(&r1.id, Resolution::KeepRemote).unwrap();
+        let kept = phone.get(&r1.id).unwrap().unwrap();
+        assert!(kept.deleted && kept.device_id == "PH");
+        assert_eq!(pc.apply_peer(&kept).unwrap(), Applied::Unchanged);
+        assert!(pc.conflicts().unwrap().is_empty());
+        assert!(pc.get(&r1.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn same_version_arriving_clears_a_settled_conflict() {
+        // An incoming copy we already have (or with the same content) that holds the other
+        // side of an open conflict settles it (C115).
+        let a = store();
+        let r = a.put("tasks", None, &json!({"t": "x\nv0"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let la = a.put("tasks", Some(&r.id), &json!({"t": "x\nA"})).unwrap();
+        let other = edit(&r, "B", json!({"t": "x\nB"}), 1);
+        assert_eq!(a.apply_peer(&other).unwrap(), Applied::Conflict);
+        let mut same = edit(&la, "C", json!({"t": "x\nA"}), 5);
+        same.hist.insert(0, other.ver());
+        assert_eq!(a.apply_peer(&same).unwrap(), Applied::Unchanged);
+        assert!(a.conflicts().unwrap().is_empty());
+    }
 }

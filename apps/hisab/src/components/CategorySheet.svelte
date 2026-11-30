@@ -19,7 +19,7 @@
   const leave = () => (JSON.stringify(f) !== start ? (asking = true) : closeSheet());
   async function save() {
     const order = orig?.order ?? Math.max(-1, ...(app.snap?.categories ?? []).filter((c) => c.kind === f.kind).map((c) => c.order)) + 1;
-    const r = await saveRec<Category>("categories", { ...(orig ?? { archived: false }), ...f, budget: Number(f.budget) || 0, order }, orig?.id);
+    const r = await saveRec<Category>("categories", { ...(orig ?? { archived: false }), ...f, budget: Number(f.budget) || 0, order }, orig?.id, orig);
     if (r) {
       app.guard = null;
       if (pick && r.kind === app.draft.kind) app.draft.category = r.id;

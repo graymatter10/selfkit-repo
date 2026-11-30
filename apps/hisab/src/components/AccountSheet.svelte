@@ -16,7 +16,7 @@
   const leave = () => (JSON.stringify(f) !== start ? (asking = true) : closeSheet());
   async function save() {
     const data = { ...(orig ?? { order: (app.snap?.accounts.length ?? 0), archived: false }), name: f.name, kind: f.kind, currency: f.currency, opening: Number(f.opening) || 0, ...(f.explicit || !orig ? { explicit_currency: f.explicit } : {}) };
-    const r = await saveRec<Account>("accounts", data, orig?.id);
+    const r = await saveRec<Account>("accounts", data, orig?.id, orig);
     if (r) {
       app.guard = null;
       if (!orig && !app.draft.account) app.draft.account = r.id;

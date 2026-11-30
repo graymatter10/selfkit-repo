@@ -19,7 +19,7 @@
     --bg: #0b0a10; --card: #17151f; --ink: #f1eff8; --ink2: #cfcbdc; --muted: #928ea2; --faint: #3d3a49;
     --sep: #272430; --fill: rgba(170, 160, 210, 0.12); --fill2: rgba(170, 160, 210, 0.065);
     --accent: #a898f2; --accent2: #5a4e96; --on-accent: #120f1d; --accent-soft: rgba(168, 152, 242, 0.14);
-    --act: #3a3646; --bar2: #34313f; --seg-on: #2b2838; --danger: #ff6b6b; --scrim: rgba(0, 0, 0, 0.6);
+    --act: #3a3646; --bar2: #34313f; --seg-on: #4a4560; /* lighter than the track so the selected segment shows (L4-12) */ --danger: #ff6b6b; --scrim: rgba(0, 0, 0, 0.6);
     --toast: rgba(44, 41, 56, 0.97); --toast-ink: #ffffff; --shadow: none;
   }
 }
@@ -28,7 +28,7 @@
   --bg: #0b0a10; --card: #17151f; --ink: #f1eff8; --ink2: #cfcbdc; --muted: #928ea2; --faint: #3d3a49;
   --sep: #272430; --fill: rgba(170, 160, 210, 0.12); --fill2: rgba(170, 160, 210, 0.065);
   --accent: #a898f2; --accent2: #5a4e96; --on-accent: #120f1d; --accent-soft: rgba(168, 152, 242, 0.14);
-  --act: #3a3646; --bar2: #34313f; --seg-on: #2b2838; --danger: #ff6b6b; --scrim: rgba(0, 0, 0, 0.6);
+  --act: #3a3646; --bar2: #34313f; --seg-on: #4a4560; --danger: #ff6b6b; --scrim: rgba(0, 0, 0, 0.6);
   --toast: rgba(44, 41, 56, 0.97); --toast-ink: #ffffff; --shadow: none;
 }
 
@@ -58,6 +58,10 @@
 .press { transition: opacity 120ms; }
 .press:active { opacity: 0.55; }
 .hl:active { background: var(--fill2); }
+/* List rows sit in clipped cards: the outside focus ring showed only as a blue line on the
+   row's left/bottom edge (Agenda L2). Ring drawn inside the row, none for mouse focus. */
+.hl:focus:not(:focus-visible) { outline: none; }
+.hl:focus-visible { outline-offset: -2px; }
 .rise { animation: rise 200ms cubic-bezier(0.2, 0.9, 0.25, 1); }
 .fade { animation: fade 160ms ease-out; }
 @keyframes rise { from { transform: translateY(40px); opacity: 0.5; } }

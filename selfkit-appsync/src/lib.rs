@@ -251,6 +251,11 @@ impl AppSync {
         v
     }
 
+    /// Files of the stores this app syncs (desktop change watch, S-7).
+    pub fn db_paths(&self) -> Vec<PathBuf> {
+        self.store_names().into_iter().map(|n| self.cfg.data_dir.join(format!("{n}.db"))).collect()
+    }
+
     /// Open the stores this app syncs (its own DB and the shared settings DB).
     pub fn open_stores(&self) -> Result<HashMap<String, Store>> {
         let dev = self.device_id()?;
@@ -346,7 +351,7 @@ impl AppSync {
     /// else S3 (`bundles/_keys/keys.json`, also written by the agent), else the local copy.
     async fn ensure_key_file(&self) -> Result<KeyFile> {
         let p = self.key_file_path();
-        if let Some(cfg) = self.server_config()? {
+        if let Some(cfg) = self.server_config_for_pass()? {
             let fetched = async {
                 let remote = server::connect(&cfg.pg_url).await?;
                 server::download_keyfile(&remote).await
@@ -388,12 +393,34 @@ impl AppSync {
         Ok(())
     }
 
-    /// Re-wraps the key with the new passphrase; the next server pass publishes it.
+    /// Re-wraps the key with the new passphrase. Marked unpublished until the server has
+    /// it: call `publish_keyfile` right after (R-6), else the next server pass does it.
     pub fn change_passphrase(&self, old: &str, new: &str) -> Result<()> {
         let mut kf = KeyFile::load(&self.key_file_path())?;
         let k = kf.unlock_passphrase(old)?;
         kf.change_passphrase(&k, new, KdfParams::default())?;
-        kf.save(&self.key_file_path())
+        kf.save(&self.key_file_path())?;
+        std::fs::write(self.keys_unpublished_path(), b"1")?;
+        Ok(())
+    }
+
+    fn keys_unpublished_path(&self) -> std::path::PathBuf {
+        model::sync_dir(&self.cfg.data_dir).join("keys-unpublished")
+    }
+
+    /// Publish `keys.json` now (after a passphrase change), so a new device can unlock with
+    /// the new passphrase without waiting for this device's next server pass — a phone that
+    /// syncs only over LAN at home may not reach the server for days (R-6). Ok(false): no
+    /// server to publish to (none set up, or LAN only).
+    pub async fn publish_keyfile(&self) -> Result<bool> {
+        let Some(cfg) = self.server_config()? else { return Ok(false) };
+        if self.settings().transport == TransportMode::LanOnly {
+            return Ok(false);
+        }
+        let remote = server::connect(&cfg.pg_url).await?;
+        server::upload_keyfile(&remote, cfg.s3.as_ref(), &self.key_file_path()).await?;
+        let _ = std::fs::remove_file(self.keys_unpublished_path());
+        Ok(true)
     }
 
     /// Forget the key on this device (data stays; sync stops until unlocked).
@@ -413,6 +440,18 @@ impl AppSync {
                 Ok(Some(ServerConfig { pg_url: url, s3 }))
             }
             _ => Ok(if self.cfg.test_key && !release_build() { self.cfg.test_server.clone() } else { None }),
+        }
+    }
+
+    /// For a sync pass: unreadable secure storage (desktop without a Secret Service) means
+    /// "no server here", so LAN still runs; it used to abort the whole pass (S-5).
+    fn server_config_for_pass(&self) -> Result<Option<ServerConfig>> {
+        match self.server_config() {
+            Err(selfkit_core::Error::Keychain(e)) => {
+                tracing::warn!("secure storage unreadable, syncing without a server: {e}");
+                Ok(if self.cfg.test_key && !release_build() { self.cfg.test_server.clone() } else { None })
+            }
+            other => other,
         }
     }
 
@@ -533,7 +572,13 @@ impl AppSync {
             running,
             unlocked: key.is_some(),
             test_key: key.as_ref().is_some_and(|k| k.1),
+            secrets_in_file: !cfg!(target_os = "android")
+                && std::fs::read_to_string(self.cfg.data_dir.join("sync").join("secrets.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&t).ok())
+                    .is_some_and(|m| !m.is_empty()),
             encryption_set_up: self.encryption_set_up(),
+            keys_unpublished: server.is_some() && self.keys_unpublished_path().exists(),
             server_configured: server.is_some(),
             photos_configured: server.as_ref().is_some_and(|c| c.s3.is_some()),
             last_attempt_at: st.last_attempt_at,
@@ -554,11 +599,7 @@ impl AppSync {
         if s.owner == SyncOwner::Agent
             && let Ok(v) = agent::status().await
         {
-            let a = &v["status"];
-            status.last_transport = Some(Transport::Agent);
-            status.last_ok_at = a["last_sync_ok_at"].as_i64().or(status.last_ok_at);
-            status.last_attempt_at = a["last_sync_at"].as_i64().or(status.last_attempt_at);
-            status.last_error = a["last_sync_error"].as_str().map(|e| explain(&Error::Remote(e.into())));
+            agent_status_into(&mut status, &v);
         }
         status.headline = if s.enabled { headline(&status, now) } else { "Sync is off".into() };
         Ok(status)
@@ -690,7 +731,7 @@ impl AppSync {
                 s.put(selfkit_core::store::DEVICES, Some(&id), &serde_json::json!({"name": name, "platform": platform}))?;
             }
         }
-        let server_cfg = self.server_config()?;
+        let server_cfg = self.server_config_for_pass()?;
         let lan_allowed = settings.lan_enabled && settings.transport != TransportMode::ServerOnly;
         let server_allowed = settings.transport != TransportMode::LanOnly && server_cfg.is_some();
         let now = time::now_ms();
@@ -763,6 +804,7 @@ impl AppSync {
             }
             server::preflight(&remote, &key).await?;
             server::upload_keyfile(&remote, cfg.s3.as_ref(), &self.key_file_path()).await?;
+            let _ = std::fs::remove_file(self.keys_unpublished_path());
             server::sync_records(&remote, &key, &mut stores, &mut out.report).await?;
             out.transport = Some(Transport::Server);
             out.ok = true;
@@ -805,6 +847,41 @@ impl AppSync {
     }
 }
 
+/// Owner = agent: the agent's passes (server and LAN) replace this app's own pass state,
+/// which is old or failed when the agent does the syncing (S-8/C117: the page said "Not
+/// synced" while the agent had just synced with the phone over LAN). Only when the agent
+/// reports nothing at all does the app's own state stay.
+fn agent_status_into(status: &mut SyncStatus, v: &serde_json::Value) {
+    let a = &v["status"];
+    let lan = v["lan"]["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["last_sync"].as_i64()?, p["name"].as_str().unwrap_or_default().to_string())))
+        .max_by_key(|x| x.0);
+    let (attempt, ok) = (a["last_sync_at"].as_i64(), a["last_sync_ok_at"].as_i64());
+    if attempt.is_none() && ok.is_none() && lan.is_none() {
+        status.last_transport = Some(Transport::Agent);
+        return;
+    }
+    status.last_transport = Some(Transport::Agent);
+    status.last_peers = vec![];
+    status.last_attempt_at = attempt;
+    status.last_ok_at = ok;
+    status.last_error = a["last_sync_error"].as_str().map(|e| explain(&Error::Remote(e.into())));
+    if let Some((t, name)) = lan
+        && ok.is_none_or(|o| t > o)
+    {
+        status.last_transport = Some(Transport::Lan);
+        status.last_peers = if name.is_empty() { vec![] } else { vec![name] };
+        status.last_ok_at = Some(t);
+        if attempt.is_none_or(|x| x <= t) {
+            status.last_attempt_at = Some(t);
+            status.last_error = None;
+        }
+    }
+}
+
 fn headline(s: &SyncStatus, now: i64) -> String {
     if s.running {
         return "Syncing…".into();
@@ -821,6 +898,9 @@ fn headline(s: &SyncStatus, now: i64) -> String {
         if e.starts_with("Can't reach") || e.contains("timed out") || e.starts_with("No Selfkit PC") || e.starts_with("Nothing to sync") {
             return if s.pending > 0 && s.server_configured {
                 format!("Waiting to sync · {} change{} saved here", s.pending, if s.pending == 1 { "" } else { "s" })
+            } else if e.starts_with("No Selfkit PC") {
+                // Wi-Fi is fine, the PC just wasn't found: "no connection" misled (S-2/C73).
+                "Waiting to sync · no Selfkit PC found on this network".into()
             } else {
                 "Waiting to sync · no connection".into()
             };
@@ -836,6 +916,12 @@ fn headline(s: &SyncStatus, now: i64) -> String {
         (Some(t), Some(Transport::Agent)) => format!("Synced by the Selfkit agent · {}", ago(now, t)),
         _ => "Not synced yet".into(),
     }
+}
+
+/// `<data_dir>/sync/settings-adopted`: written (time in ms) when shared settings from a
+/// sibling Selfkit app on this phone were merged in, so the open page reloads (C16).
+pub fn settings_adopted_marker(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("sync").join("settings-adopted")
 }
 
 #[cfg(test)]
@@ -871,6 +957,30 @@ mod tests {
         assert_ne!(k.as_bytes(), test_data_key().as_bytes());
         s.lock().unwrap();
         assert!(s.data_key().unwrap().is_none(), "locked device must not fall back to the public key");
+    }
+
+    #[tokio::test]
+    async fn agent_lan_sync_shows_in_the_headline() {
+        // S-8/C117: owner agent, the app's own last pass failed, the agent synced with the
+        // phone over LAN a moment ago (no server) → "Synced locally with OPPO …".
+        let d = tempfile::tempdir().unwrap();
+        let s = AppSync::new(AppSyncConfig::new("agenda", d.path(), Arc::new(secrets::MemorySecrets::default()))).unwrap();
+        let mut st = s.status().await.unwrap();
+        let now = time::now_ms();
+        st.unlocked = true;
+        st.running = false;
+        st.last_attempt_at = Some(now - 600_000);
+        st.last_ok_at = None;
+        st.last_error = Some("Can't reach the server".into());
+        let v = serde_json::json!({"status": {"last_sync_at": null, "last_sync_ok_at": null},
+            "lan": {"peers": [{"name": "OPPO CPH2565", "last_sync": now - 5_000}, {"name": "Old", "last_sync": now - 900_000}]}});
+        agent_status_into(&mut st, &v);
+        assert_eq!(headline(&st, now), "Synced locally with OPPO CPH2565 · just now");
+        // A newer failed server pass by the agent still shows.
+        let v = serde_json::json!({"status": {"last_sync_at": now - 1_000, "last_sync_ok_at": now - 3_600_000, "last_sync_error": "connection refused"},
+            "lan": {"peers": [{"name": "OPPO", "last_sync": now - 5_000}]}});
+        agent_status_into(&mut st, &v);
+        assert!(headline(&st, now).starts_with("Not synced") || headline(&st, now).starts_with("Waiting"), "{}", headline(&st, now));
     }
 
     #[test]

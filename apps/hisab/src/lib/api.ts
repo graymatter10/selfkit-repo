@@ -25,7 +25,7 @@ export interface Recurring {
 }
 export interface CatAmount { id: string; name: string; color: string; icon: string; archived: boolean; amount: number }
 export interface Overview {
-  month: string; main: string; spent: number; income: number; balance: number; budget: number; remaining: number | null;
+  month: string; main: string; spent: number; income: number; balance: number; budget: number; budget_spent?: number; remaining: number | null;
   prev_spent: number; days_in_month: number; days_elapsed: number; net_worth: number; by_category: CatAmount[];
 }
 export interface Rates { base: string; rates: Record<string, number>; manual: Record<string, number>; fetched_at: number }
@@ -69,7 +69,7 @@ export const api = {
   transactions: (filter: Filter) => call<Tx[]>("transactions", { filter }),
   trends: (month: string) => call<Trends>("trends", { month }),
   /** `draft`: add-screen draft to store in the same call (cleared after a Save). */
-  save: <T>(collection: Coll, data: object, id?: string, draft?: object) => call<T>("save", { collection, id: id ?? null, data, draft: draft ?? null }),
+  save: <T>(collection: Coll, data: object, id?: string, draft?: object, base?: object) => call<T>("save", { collection, id: id ?? null, data, draft: draft ?? null, base: base ?? null }),
   get: <T>(id: string) => call<T | null>("get", { id }),
   remove: (id: string) => call<void>("remove", { id }),
   restore: (id: string) => call<void>("restore", { id }),

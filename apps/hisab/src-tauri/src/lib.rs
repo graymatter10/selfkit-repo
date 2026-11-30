@@ -67,6 +67,7 @@ fn boot(state: State<AppState>) -> R<Value> {
     let main = main_currency(&state);
     let store = state.store.lock().unwrap();
     model::seed_defaults(&store, &main)?;
+    let _ = model::merge_seeded_duplicates(&store); // C94
     currency::follow_main(&store, &main)?;
     let made = recur::generate(&store, &main, today())?;
     let prefs = store.kv_get("hisab.prefs").map_err(e)?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or_else(|| json!({}));
@@ -91,7 +92,7 @@ fn snapshot(state: State<AppState>, month: String) -> R<Value> {
         })
     };
     recent.sort_by_key(|v| std::cmp::Reverse(key(v)));
-    recent.truncate(6);
+    recent.truncate(8); // desktop Home shows 8 since it has no number pad (2026-11-21)
     Ok(json!({
         "main": main,
         "today": t.format("%Y-%m-%d").to_string(),
@@ -142,11 +143,20 @@ fn trends(state: State<AppState>, month: String) -> R<Value> {
 /// Create (id = None) or replace a record after validation.
 // async: runs off the main (UI) thread, so a busy database never freezes typing.
 #[tauri::command(async)]
-fn save(app: AppHandle, state: State<AppState>, collection: String, id: Option<String>, data: Value, draft: Option<Value>) -> R<Value> {
+fn save(app: AppHandle, state: State<AppState>, collection: String, id: Option<String>, data: Value, draft: Option<Value>, base: Option<Value>) -> R<Value> {
     let main = main_currency(&state);
     let rec = {
         let store = state.store.lock().unwrap();
-        let mut data = data;
+        // `base` = the record as the sheet loaded it: only fields changed from it are
+        // written over the stored copy, which may hold another device's newer edit that
+        // the agent pulled while the sheet was open (S-7/C114).
+        let mut data = match (&id, base) {
+            (Some(id), Some(base)) => match store.get(id).map_err(e)?.filter(|r| !r.deleted) {
+                Some(cur) => selfkit_core::conflict::rebase_edit(&model::flat(id, &cur.data), &base, &data),
+                None => data,
+            },
+            _ => data,
+        };
         if collection == TRANSACTIONS && s(&data, "kind") == "transfer" && f(&data, "to_amount") <= 0.0 {
             // Different-currency transfer without a typed amount: convert.
             let fx = fx::Fx::load(&store)?;
@@ -268,6 +278,11 @@ fn export_dir() -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     if let Some(d) = dirs::download_dir().filter(|d| d.is_dir()) {
+        return d;
+    }
+    // Without xdg-user-dirs (bare i3) download_dir() is None, but ~/Downloads exists (L2-14).
+    #[cfg(not(target_os = "android"))]
+    if let Some(d) = dirs::home_dir().map(|h| h.join("Downloads")).filter(|d| d.is_dir()) {
         return d;
     }
     paths::data_dir().join("exports")
@@ -439,6 +454,10 @@ fn reschedule(app: AppHandle) {
 /// Test hook for screenshots/automation: HISAB_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
+    // Release builds ignore it: a variable left from testing must not drive the app (C110).
+    if selfkit_appsync::release_build() {
+        return None;
+    }
     std::env::var("HISAB_DEMO").ok()
 }
 
@@ -511,6 +530,7 @@ mod reminders {
             .id(id)
             .title(title(l))
             .body(body(l))
+            .icon("ic_stat_hisab") // monochrome wallet, res/drawable/ic_stat_hisab.xml
             .schedule(Schedule::At { date, repeating: false, allow_while_idle: true })
             .show();
         if let Err(err) = r {
@@ -586,7 +606,7 @@ mod shortcut {
         }
         let r = WebviewWindowBuilder::new(app, "capture", WebviewUrl::App("index.html?view=capture".into()))
             .title("Add expense")
-            .inner_size(420.0, 560.0)
+            .inner_size(420.0, 390.0) // no number pad on desktop (2026-11-21), keyboard only
             .resizable(false)
             .decorations(false)
             .always_on_top(true)

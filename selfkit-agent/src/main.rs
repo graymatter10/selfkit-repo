@@ -39,7 +39,7 @@ USAGE:
   selfkit-agent restore --file F   import one .skb file
   selfkit-agent native-host        browser native-messaging host (stdin/stdout)
   selfkit-agent install-native-host [--path EXE] [--extension-id ID] [--chrome-profile DIR] [--uninstall]
-  selfkit-agent install-service [--enable] [--uninstall]   systemd user unit / Windows logon task
+  selfkit-agent install-service [--enable] [--uninstall]   systemd user unit / Windows HKCU Run entry
   selfkit-agent set-secret pg|s3   store the Postgres URL / S3 JSON (stdin) in the OS keychain
   selfkit-agent init               first-time key setup (passphrase on stdin)
   selfkit-agent unlock [--recovery] unlock with passphrase or recovery key (stdin), store data key
@@ -240,7 +240,7 @@ fn init_keys() -> Result<()> {
     anyhow::ensure!(!kp.exists(), "{} already exists", kp.display());
     eprintln!("Enter a new master passphrase:");
     let pass = read_stdin_line()?;
-    anyhow::ensure!(pass.chars().count() >= 8, "passphrase must be at least 8 characters");
+    anyhow::ensure!(pass.chars().count() >= 12, "passphrase must be at least 12 characters"); // same rule as the apps (C14)
     let (kf, data, rk) = KeyFile::create(&pass, KdfParams::default())?;
     kf.save(&kp)?;
     store_data_key(&data)?;
@@ -259,13 +259,15 @@ fn unlock(recovery: bool) -> Result<()> {
         kf.unlock_passphrase(&read_stdin_line()?)?
     };
     store_data_key(&data)?;
-    eprintln!("Unlocked; data key stored in the OS keychain.");
+    eprintln!("Unlocked; data key stored.");
     Ok(())
 }
 
 fn store_data_key(k: &selfkit_core::crypto::SecretKey) -> Result<()> {
     use base64::Engine;
-    selfkit_core::keychain::set(selfkit_core::keychain::DATA_KEY, &base64::engine::general_purpose::STANDARD.encode(k.as_bytes()))?;
+    if selfkit_core::keychain::set_or_file(selfkit_core::keychain::DATA_KEY, &base64::engine::general_purpose::STANDARD.encode(k.as_bytes()))? {
+        eprintln!("No keychain on this desktop: stored in {} (only you can read it).", selfkit_core::keychain::fallback_path().display());
+    }
     Ok(())
 }
 
@@ -380,17 +382,21 @@ fn main() -> Result<()> {
             let which = rest.first().map(String::as_str);
             eprintln!("Paste the value and press Enter:");
             let v = read_stdin_line()?;
-            match which {
-                Some("pg") => selfkit_core::keychain::set(selfkit_core::keychain::PG_URL, v.trim())?,
+            let in_file = match which {
+                Some("pg") => selfkit_core::keychain::set_or_file(selfkit_core::keychain::PG_URL, v.trim())?,
                 Some("s3") => {
                     let _: selfkit_core::sync::s3::S3Config = serde_json::from_str(&v).context(
                         "expected JSON {endpoint, bucket, region, access_key, secret_key, path_style}",
                     )?;
-                    selfkit_core::keychain::set(selfkit_core::keychain::S3_CONFIG, v.trim())?
+                    selfkit_core::keychain::set_or_file(selfkit_core::keychain::S3_CONFIG, v.trim())?
                 }
                 _ => anyhow::bail!("usage: selfkit-agent set-secret pg|s3"),
+            };
+            if in_file {
+                eprintln!("No keychain on this desktop: stored in {} (only you can read it).", selfkit_core::keychain::fallback_path().display());
+            } else {
+                eprintln!("Stored in the OS keychain.");
             }
-            eprintln!("Stored in the OS keychain.");
             Ok(())
         }
         "init" => init_keys(),

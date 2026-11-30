@@ -18,7 +18,10 @@ const PAGE: u32 = 500;
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Msg {
     Hello { device_id: String, name: String, apps: Vec<String>, proto: u32 },
-    Pull { app: String, since: i64 },
+    /// `restore`: the puller holds no record it wrote itself (fresh or wiped database with
+    /// the same device id), so its own versions must come back (C85). Missing from older
+    /// peers = false.
+    Pull { app: String, since: i64, #[serde(default)] restore: bool },
     Batch { app: String, records: Vec<Record>, upto: i64, more: bool },
     YourTurn,
     Bye,
@@ -52,9 +55,11 @@ async fn pull_phase<S: AsyncRead + AsyncWrite + Unpin + Send>(
 ) -> Result<()> {
     for app in apps {
         let store = stores.get_mut(app).expect("common app");
+        // Decided once per app, before the first page lands (that page may hold our own).
+        let restore: bool = !store.conn().query_row("SELECT EXISTS(SELECT 1 FROM records WHERE device_id=?1)", [store.device_id()], |r| r.get(0))?;
         loop {
             let since: i64 = store.kv_get(&cursor_key(peer))?.and_then(|s| s.parse().ok()).unwrap_or(0);
-            ch.send(&Msg::Pull { app: app.clone(), since }).await?;
+            ch.send(&Msg::Pull { app: app.clone(), since, restore }).await?;
             let Msg::Batch { app: got, records, upto, more } = ch.recv().await? else {
                 return Err(Error::Format("lan: expected batch".into()));
             };
@@ -83,21 +88,28 @@ async fn pull_phase<S: AsyncRead + AsyncWrite + Unpin + Send>(
 /// Answer Pulls until the peer says YourTurn/Bye. Returns the ending message.
 async fn serve_phase<S: AsyncRead + AsyncWrite + Unpin + Send>(
     ch: &mut Channel<S>,
+    peer: &str,
     apps: &[String],
     stores: &mut HashMap<String, Store>,
     rep: &mut SessionReport,
 ) -> Result<Msg> {
     loop {
         match ch.recv().await? {
-            Msg::Pull { app, since } => {
+            Msg::Pull { app, since, restore } => {
                 if !apps.contains(&app) {
                     return Err(Error::Format("lan: pull for unshared app".into()));
                 }
                 let changes = stores[&app].changes_since(since, PAGE)?;
                 let more = changes.len() as u32 == PAGE;
                 let upto = changes.last().map(|(_, l)| *l).unwrap_or(since);
-                rep.sent += changes.iter().filter(|(r, _)| r.is_user_data()).count() as u64;
-                let records = changes.into_iter().map(|(r, _)| r).collect();
+                // Versions written by the asking peer came from it: don't echo them back.
+                // The phone's first push of 6458 Chrono records used to return all of them
+                // on the next pass (S-4). The cursor still moves past them (`upto`).
+                // Except when the peer holds none of its own records (reinstall, data cleared,
+                // same device id): then it must get them back (C85). `since == 0` couldn't
+                // tell: a peer whose first pull found nothing also asks from 0 (a12 CI).
+                let records: Vec<Record> = changes.into_iter().map(|(r, _)| r).filter(|r| restore || r.device_id != peer).collect();
+                rep.sent += records.iter().filter(|r| r.is_user_data()).count() as u64;
                 ch.send(&Msg::Batch { app, records, upto, more }).await?;
             }
             m @ (Msg::YourTurn | Msg::Bye) => return Ok(m),
@@ -132,10 +144,10 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin + Send>(
         Role::Client => {
             pull_phase(&mut ch, &device_id, &common, stores, &mut rep).await?;
             ch.send(&Msg::YourTurn).await?;
-            serve_phase(&mut ch, &common, stores, &mut rep).await?;
+            serve_phase(&mut ch, &device_id, &common, stores, &mut rep).await?;
         }
         Role::Server => {
-            if let Msg::YourTurn = serve_phase(&mut ch, &common, stores, &mut rep).await? {
+            if let Msg::YourTurn = serve_phase(&mut ch, &device_id, &common, stores, &mut rep).await? {
                 pull_phase(&mut ch, &device_id, &common, stores, &mut rep).await?;
                 ch.send(&Msg::Bye).await?;
             }

@@ -14,6 +14,7 @@
   const locked = $derived(!!v?.enabled && !!v?.locked);
   let pin = $state("");
   let msg = $state("");
+  let bioMsg = false; // msg holds a fingerprint error (cleared on the next key press)
   let shake = $state(false);
   let busy = $state(false);
   let waitUntil = $state(0);
@@ -40,8 +41,18 @@
     if (!was && next.enabled && next.locked) onLocked();
     if (was && !(next.enabled && next.locked)) onUnlocked();
   }
+  // Lock commands run in parallel (async, C13), so replies can come back out of order:
+  // apply only replies at least as new as the last applied one (C91).
+  // Replies can arrive out of order, and commands run in Rust's mutex order, not in the
+  // order they were sent: keep the view with the highest Rust-side `seq` (C97).
+  let appliedSeq = 0;
+  const fresh = (v: LockView) => !(v.seq < appliedSeq) && ((appliedSeq = v.seq ?? appliedSeq), true);
+  async function latest(p: Promise<LockView>, use: (v: LockView) => void) {
+    const v = await p;
+    if (fresh(v)) use(v);
+  }
   async function refresh() {
-    try { set(await lockApi.status()); } catch { /* commands not ready yet: ipc retries */ }
+    try { await latest(lockApi.status(), set); } catch { /* commands not ready yet: ipc retries */ }
   }
 
   function onLocked() {
@@ -65,14 +76,18 @@
     stopTest();
     try {
       const r = await lockApi.unlock(value);
+      const isFresh = fresh(r.lock);
       pin = "";
       if (r.result === "ok") {
-        set(r.lock);
+        if (isFresh) set(r.lock);
       } else {
-        msg = wrongText(r, r.lock.kind);
+        // A wait is shown by the live countdown line, then "Enter your PIN" again; a fixed
+        // "Try again in 30 s." in msg stayed on screen after the wait ended (B5, L7).
+        msg = "retry_in_ms" in r && r.retry_in_ms > 0 ? "" : wrongText(r, r.lock.kind);
+        bioMsg = false;
         shake = true;
         setTimeout(() => (shake = false), 420);
-        set(r.lock);
+        if (isFresh) set(r.lock);
       }
     } catch (e) {
       msg = String(e);
@@ -84,8 +99,11 @@
   async function useBio() {
     stopTest();
     const r = await biometricPrompt(`Unlock ${appName}`);
-    if (r === "ok") set(await lockApi.unlockBiometric());
-    else if (r.startsWith("error:")) msg = r.slice(6);
+    if (r === "ok") await latest(lockApi.unlockBiometric(), set);
+    // A fingerprint error (e.g. too many tries) is shown until the next key press, so it
+    // can't stay on screen like the old wait text did (B5); a cancel leaves no text.
+    else if (r.startsWith("error:")) { msg = r.slice(6); bioMsg = true; }
+    else if (bioMsg) { msg = ""; bioMsg = false; }
   }
 
   async function doReset() {
@@ -103,7 +121,7 @@
   let lastInput = Date.now();
   async function away(ms: number) {
     if (!lockState.view?.enabled) return;
-    try { set(await lockApi.away(ms)); } catch { /* ignore */ }
+    try { await latest(lockApi.away(ms), set); } catch { /* ignore */ }
   }
   const onResume = () => {
     const ms = lockBridge()?.takeAway() ?? -1;
@@ -136,11 +154,11 @@
       const s = lockState.view;
       if (testLeft > 0 && locked) {
         testLeft = Math.max(0, testLeft - 0.25);
-        if (testLeft === 0) { try { set(await lockApi.testUnlock()); } catch { /* not a test build */ } }
+        if (testLeft === 0) { try { await latest(lockApi.testUnlock(), set); } catch { /* not a test build */ } }
       }
       // Desktop idle: no input for the chosen time (at least 1 minute) while open.
       if (!lockBridge() && s?.enabled && !s.locked && !awaySince && now - lastInput >= Math.max(s.timeout_secs, 60) * 1000) {
-        try { set(await lockApi.now()); } catch { /* ignore */ }
+        try { await latest(lockApi.now(), set); } catch { /* ignore */ }
       }
     }, 250);
   });
@@ -167,7 +185,14 @@
       if (on) el.setAttribute("inert", ""); else el.removeAttribute("inert");
     }
   }
-  $effect(() => { setInert(locked); });
+  $effect(() => {
+    setInert(locked);
+    if (!locked) return;
+    // Toasts, portaled sheets or the conflict bar added while locked are inert too (C17).
+    const mo = new MutationObserver(() => setInert(true));
+    mo.observe(document.body, { childList: true });
+    return () => mo.disconnect();
+  });
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
@@ -180,6 +205,7 @@
   }
   function onInput() {
     stopTest();
+    if (bioMsg) { msg = ""; bioMsg = false; }
     if (isPin) pin = pin.replace(/\D/g, "");
     if (isPin && v?.pin_len && pin.length === v.pin_len) submit();
   }
@@ -211,7 +237,7 @@
             {#if resetErr}<p class="lk-sub lk-bad">{resetErr}</p>{/if}
             <button type="button" class="lk-btn lk-pri" disabled={!resetSecret} onclick={doReset}>Turn off the lock</button>
           {:else}
-            <p class="lk-hint">{#if android}Without sync encryption set up there is no reset code. The way back is Android Settings → Apps → {appName} → Storage → Clear data, which also deletes anything not synced yet.{:else}Without sync encryption set up there is no reset code. Close {appName} and delete <code>lock/{appName.toLowerCase()}.json</code> in the Selfkit data folder.{/if}</p>
+            <p class="lk-hint">{#if android}Without sync encryption set up there is no reset code. The way back is Android Settings → Apps → {appName} → Storage → Clear data, which also deletes anything not synced yet.{:else}Without sync encryption set up there is no reset code. Close {appName} and delete <code>{v.lock_file}</code>.{/if}</p>
           {/if}
           <button type="button" class="lk-link" onclick={() => { forgot = false; resetErr = ""; }}>Back</button>
         </div>

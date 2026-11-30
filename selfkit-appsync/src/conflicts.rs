@@ -66,7 +66,7 @@ pub enum Choice {
 /// Bookkeeping fields the user never picks between (bugs.md QA-U2): they follow the
 /// chosen version (Merge keeps A's, which the store restamps anyway).
 fn hidden(key: &str) -> bool {
-    matches!(key, "id" | "created_at" | "updated_at" | "tz_offset")
+    matches!(key, "id" | "created_at" | "updated_at" | "tz_offset" | selfkit_core::settings::LEGACY_CLOCK)
 }
 
 fn is_long(v: &Option<Value>) -> bool {
@@ -141,4 +141,82 @@ pub fn resolve(store: &Store, id: &str, choice: &Choice) -> Result<()> {
     };
     store.resolve_conflict(id, how)
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use selfkit_core::conflict::LineTag;
+    use selfkit_core::store::Applied;
+    use serde_json::json;
+
+    const ID: &str = "n-2026-10-23";
+
+    /// Same Chrono day note edited on A and B: short `text` and long `notes` changed on
+    /// both (the long text keeps it a conflict instead of an automatic field merge).
+    fn pair() -> (Store, Store) {
+        let a = Store::open_in_memory("chrono", "A", &[]).unwrap();
+        let b = Store::open_in_memory("chrono", "B", &[]).unwrap();
+        let r0 = a.put("day_notes", Some(ID), &json!({"day": "2026-10-23", "text": "base", "notes": "one\ntwo"})).unwrap();
+        b.apply_peer(&r0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let xa = a.put("day_notes", Some(ID), &json!({"day": "2026-10-23", "text": "from A", "notes": "one\ntwo A"})).unwrap();
+        let xb = b.put("day_notes", Some(ID), &json!({"day": "2026-10-23", "text": "from B", "notes": "one\ntwo B"})).unwrap();
+        assert_eq!(a.apply_peer(&xb).unwrap(), Applied::Conflict);
+        assert_eq!(b.apply_peer(&xa).unwrap(), Applied::Conflict);
+        (a, b)
+    }
+
+    /// Merge exactly like the conflict screen: every field "a" unless picked, long text
+    /// with this device's lines ticked.
+    fn merge(s: &Store, pick_b: &[&str]) -> Choice {
+        let v = view("chrono", s).unwrap().pop().unwrap();
+        let mut fields: HashMap<String, String> = HashMap::new();
+        let mut lines: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        for f in &v.fields {
+            fields.insert(f.key.clone(), if pick_b.contains(&f.key.as_str()) { "b" } else { "a" }.to_string());
+            if let Some(ls) = &f.lines {
+                lines.insert(f.key.clone(), ls.iter().enumerate().filter(|(_, l)| l.tag == LineTag::Local).map(|(i, _)| i).collect());
+            }
+        }
+        Choice::Merge { fields, lines }
+    }
+
+    #[test]
+    fn merge_take_b_text_on_either_device() {
+        // R-7 (long-run sim): "Merge, take B's text" must give the other device's text, on
+        // whichever device resolves (A/B are relative to the resolving device).
+        let (a, b) = pair();
+        resolve(&a, ID, &merge(&a, &["text"])).unwrap();
+        let ra = a.get(ID).unwrap().unwrap();
+        assert_eq!((ra.data["text"].as_str(), ra.data["notes"].as_str()), (Some("from B"), Some("one\ntwo A")));
+        let (a2, b2) = pair();
+        resolve(&b2, ID, &merge(&b2, &["text"])).unwrap();
+        let rb = b2.get(ID).unwrap().unwrap();
+        assert_eq!((rb.data["text"].as_str(), rb.data["notes"].as_str()), (Some("from A"), Some("one\ntwo B")));
+        // The other device takes the merged version and its own conflict clears (S-10 path).
+        assert_eq!(a2.apply_peer(&rb).unwrap(), Applied::Updated);
+        assert!(a2.conflicts().unwrap().is_empty());
+        assert_eq!(a2.get(ID).unwrap().unwrap().data, rb.data);
+        // And on the first pair: B receives A's merge.
+        assert_eq!(b.apply_peer(&ra).unwrap(), Applied::Updated);
+        assert!(b.conflicts().unwrap().is_empty());
+        assert_eq!(b.get(ID).unwrap().unwrap().data["text"], "from B");
+    }
+
+    #[test]
+    fn merge_with_b_lines_ticked() {
+        let (a, _b) = pair();
+        let v = view("chrono", &a).unwrap().pop().unwrap();
+        let notes = v.fields.iter().find(|f| f.key == "notes").unwrap();
+        let only_b: BTreeSet<usize> =
+            notes.lines.as_ref().unwrap().iter().enumerate().filter(|(_, l)| l.tag == LineTag::Remote).map(|(i, _)| i).collect();
+        let choice = Choice::Merge {
+            fields: HashMap::from([("text".to_string(), "b".to_string())]),
+            lines: HashMap::from([("notes".to_string(), only_b)]),
+        };
+        resolve(&a, ID, &choice).unwrap();
+        let r = a.get(ID).unwrap().unwrap();
+        assert_eq!((r.data["text"].as_str(), r.data["notes"].as_str()), (Some("from B"), Some("one\ntwo B")));
+    }
 }
