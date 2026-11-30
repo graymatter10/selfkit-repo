@@ -4,7 +4,7 @@
 - **Tauri deps:** webkit2gtk-4.1 installed (2.54.2).
 - **Agent install:**
   1. `cargo build --release -p selfkit-agent && install -m755 /shared/selfkitextra/target/release/selfkit-agent ~/.local/bin/`
-  2. Keys and secrets: `selfkit-agent init` (or `unlock` on a second device), then `selfkit-agent set-secret pg` and `selfkit-agent set-secret s3` (JSON `{"endpoint","bucket","region","access_key","secret_key","path_style"}`). They go into the Secret Service keychain.
+  2. Keys and secrets: `selfkit-agent init` (or `unlock` on a second device), then `selfkit-agent set-secret pg` and `selfkit-agent set-secret s3` (JSON `{"endpoint","bucket","region","access_key","secret_key","path_style"}`). They go into the Secret Service keychain (on a desktop without one: the shared `sync/secrets.json`, 0600, that the apps use too).
   3. Autostart: `~/.local/bin/selfkit-agent install-service --enable` writes `~/.config/systemd/user/selfkit-agent.service` (template: `selfkit-agent/dist/selfkit-agent.service`; `MemoryMax=64M`, `Restart=on-failure`), then runs `daemon-reload` + `enable --now`. Without `--enable` it only writes the file and prints the next steps.
   4. i3: a systemd user service doesn't get `DISPLAY`, so add to `~/.config/i3/config`:
      `exec --no-startup-id systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart selfkit-agent`
@@ -40,4 +40,4 @@
 
 ## Known limitations
 - **Dropdown lists in dark mode (C51, decided 2026-11-21: not fixed before release).** WebKitGTK opens a native `<select>`'s list as a GTK menu that follows the desktop's GTK theme, not the app's theme or `color-scheme`. With an app in Dark on a light GTK desktop the open list is white (e.g. Dusk "New day starts at", Hisab account/category pickers, Chrono settings). The closed control follows the app theme. Options for later: an in-page listbox in `ui/`, or `GTK_THEME=<theme>:dark` at start when the app theme is dark.
-- **No system keyring (C80, 2026-11-21).** Without a Secret Service (bare i3, no GNOME Keyring/KWallet) the apps keep the sync server and encryption key in `~/.local/share/selfkit/sync/secrets.json` (mode 0600) instead of failing; the Sync page says so. Install a keyring for extra protection: the apps then use it and remove the file copy. LAN sync works either way. The agent still needs a keyring for its own server sync.
+- **No system keyring (C80, 2026-11-21).** Without a Secret Service (bare i3, no GNOME Keyring/KWallet) the apps keep the sync server and encryption key in `~/.local/share/selfkit/sync/secrets.json` (mode 0600) instead of failing; the Sync page says so. Install a keyring for extra protection: the apps then use it and remove the file copy. LAN sync works either way. The agent uses the same file (keychain first), so `selfkit-agent unlock` / `set-secret` and the apps' Sync page share one setup on such a desktop (C96).

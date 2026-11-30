@@ -259,13 +259,15 @@ fn unlock(recovery: bool) -> Result<()> {
         kf.unlock_passphrase(&read_stdin_line()?)?
     };
     store_data_key(&data)?;
-    eprintln!("Unlocked; data key stored in the OS keychain.");
+    eprintln!("Unlocked; data key stored.");
     Ok(())
 }
 
 fn store_data_key(k: &selfkit_core::crypto::SecretKey) -> Result<()> {
     use base64::Engine;
-    selfkit_core::keychain::set(selfkit_core::keychain::DATA_KEY, &base64::engine::general_purpose::STANDARD.encode(k.as_bytes()))?;
+    if selfkit_core::keychain::set_or_file(selfkit_core::keychain::DATA_KEY, &base64::engine::general_purpose::STANDARD.encode(k.as_bytes()))? {
+        eprintln!("No keychain on this desktop: stored in {} (only you can read it).", selfkit_core::keychain::fallback_path().display());
+    }
     Ok(())
 }
 
@@ -380,17 +382,21 @@ fn main() -> Result<()> {
             let which = rest.first().map(String::as_str);
             eprintln!("Paste the value and press Enter:");
             let v = read_stdin_line()?;
-            match which {
-                Some("pg") => selfkit_core::keychain::set(selfkit_core::keychain::PG_URL, v.trim())?,
+            let in_file = match which {
+                Some("pg") => selfkit_core::keychain::set_or_file(selfkit_core::keychain::PG_URL, v.trim())?,
                 Some("s3") => {
                     let _: selfkit_core::sync::s3::S3Config = serde_json::from_str(&v).context(
                         "expected JSON {endpoint, bucket, region, access_key, secret_key, path_style}",
                     )?;
-                    selfkit_core::keychain::set(selfkit_core::keychain::S3_CONFIG, v.trim())?
+                    selfkit_core::keychain::set_or_file(selfkit_core::keychain::S3_CONFIG, v.trim())?
                 }
                 _ => anyhow::bail!("usage: selfkit-agent set-secret pg|s3"),
+            };
+            if in_file {
+                eprintln!("No keychain on this desktop: stored in {} (only you can read it).", selfkit_core::keychain::fallback_path().display());
+            } else {
+                eprintln!("Stored in the OS keychain.");
             }
-            eprintln!("Stored in the OS keychain.");
             Ok(())
         }
         "init" => init_keys(),

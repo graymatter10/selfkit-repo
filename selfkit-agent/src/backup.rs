@@ -39,7 +39,7 @@ pub fn s3_config() -> Result<Option<S3Config>> {
             path_style: std::env::var("SELFKIT_S3_PATH_STYLE").as_deref() != Ok("0"),
         }));
     }
-    match keychain::get(keychain::S3_CONFIG) {
+    match keychain::get_or_file(keychain::S3_CONFIG) {
         Ok(Some(s)) => Ok(Some(serde_json::from_str(&s).context("keychain s3-config is not valid JSON")?)),
         _ => Ok(None),
     }

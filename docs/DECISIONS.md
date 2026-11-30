@@ -1,5 +1,8 @@
 # Decisions (newest first)
 
+## 2026-11-30 — One secrets file for apps and agent (C96)
+On a desktop without a keychain service the agent now uses the apps' fallback file `<data_dir>/sync/secrets.json` (0600, plain JSON) the same way: keychain first, file only when the keychain service is missing. Reason: with the apps on the file and the agent on the keychain only, an i3 desktop needed two setups and the agent couldn't sync to the server at all. Supersedes "the agent is unchanged (keychain only)" of 2026-11-21.
+
 ## 2026-11-30 — Keep B is a new local version (S-10/C115)
 "Keep B" writes the other device's content under a new version id of this device (updated_at now, history holding both sides, dirty) instead of adopting the other device's version id. Reason: a record carrying the asking peer's version id is never sent back over LAN (echo filter, S-4) and wasn't pushed after a server conflict, so the other device never learned the conflict was settled. Cost: one extra version with unchanged content per Keep B.
 
