@@ -80,11 +80,26 @@ fn currency(m: &Map<String, Value>, main: &str) -> R<String> {
     if c.is_empty() {
         return Ok(main.to_string());
     }
-    if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) {
+    if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) || (c != main && !ISO_4217.contains(&c.as_str())) {
         return Err(format!("Unknown currency “{c}”"));
     }
     Ok(c)
 }
+
+/// Active ISO 4217 codes (2026). Anything else (a typo such as "UDS", a bank CSV's "TKA")
+/// would count 1:1 in every total, so entries and imports refuse it (C105/C111); the main
+/// currency is always accepted.
+pub const ISO_4217: &[&str] = &[
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND",
+    "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY", "COP", "CRC", "CUP", "CVE", "CZK", "DJF",
+    "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD",
+    "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW",
+    "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR",
+    "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
+    "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP",
+    "STN", "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS",
+    "VES", "VED", "VND", "VUV", "WST", "XAF", "XCD", "XCG", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG", "ZWL",
+];
 fn valid_date(sv: &str, what: &str) -> R<()> {
     NaiveDate::parse_from_str(sv, "%Y-%m-%d").map(|_| ()).map_err(|_| format!("{what} is not a valid date"))
 }

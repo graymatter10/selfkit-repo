@@ -268,7 +268,7 @@ pub fn guess(t: &Table) -> Mapping {
             category: find(h, &["category"]),
             account: find(h, &["account"]),
             currency: find(h, &["currency", "ccy"]),
-            kind: find(h, &["type", "kind"]).filter(|&i| t.rows.iter().all(|r| matches!(r.get(i).map(|x| x.to_lowercase()).as_deref(), Some("expense" | "income" | "transfer" | "")))),
+            kind: find(h, &["type", "kind"]).filter(|&i| t.rows.iter().all(|r| matches!(r.get(i).map(|x| x.to_lowercase()).as_deref(), Some("expense" | "income" | "transfer" | "")) || r.get(i).is_some_and(|x| matches!(kind_word(x).as_str(), "expense" | "income")))),
             tags: find(h, &["tags"]),
             ..Default::default()
         }
@@ -282,6 +282,15 @@ pub fn guess(t: &Table) -> Mapping {
         }
     }
     m
+}
+
+/// A kind cell as Hisab's kind: its own words, or common bank words (C112).
+fn kind_word(v: &str) -> String {
+    match v.trim().to_lowercase().as_str() {
+        "debit" | "dr" | "withdrawal" | "payment" | "purchase" | "spent" => "expense".into(),
+        "credit" | "cr" | "deposit" | "received" => "income".into(),
+        k => k.into(),
+    }
 }
 
 /// One CSV row as it would be imported.
@@ -386,7 +395,8 @@ pub fn preview(store: &Store, t: &Table, m: &Mapping, account: &str, main: &str)
             }
         }
         // Amount and kind.
-        let kind_cell = cell(r, m.kind).to_lowercase();
+        // Common bank words for the kind column map to Hisab's kinds (C112).
+        let kind_cell = kind_word(&cell(r, m.kind));
         let (debit, credit) = (parse_amount(&cell(r, m.debit)).unwrap_or(0.0).abs(), parse_amount(&cell(r, m.credit)).unwrap_or(0.0).abs());
         let signed = if m.debit.is_some() || m.credit.is_some() {
             if debit > 0.0 { Some(-debit) } else if credit > 0.0 { Some(credit) } else { parse_amount(&cell(r, m.amount)) }
@@ -410,8 +420,10 @@ pub fn preview(store: &Store, t: &Table, m: &Mapping, account: &str, main: &str)
                 err(&mut row, if raw.is_empty() { "No amount".into() } else { format!("Amount “{raw}” not understood") })
             }
         }
-        // Hisab's own format names the kind; anything else there is a typo, not income (L2-29).
-        if m.hisab && !kind_cell.is_empty() && !matches!(kind_cell.as_str(), "expense" | "income" | "transfer") {
+        // A mapped kind column names the kind; anything else there (a typo, "Refund") is an
+        // error, not income/expense by sign (L2-29; any mapped column, not only Hisab's own
+        // format — C112).
+        if m.kind.is_some() && !kind_cell.is_empty() && !matches!(kind_cell.as_str(), "expense" | "income" | "transfer") {
             row.kind.clear();
             err(&mut row, format!("Type “{}” not understood", cell(r, m.kind)));
         }
@@ -637,6 +649,18 @@ mod tests {
         // The same file again: every row is already there, once each.
         let p = preview(&st, &t, &m, &cash(&st), "BDT").unwrap();
         assert_eq!((p.ok, p.duplicates, p.errors), (0, 3, 2), "{:?}", p.rows);
+    }
+
+    /// A hand-mapped kind column: bank words map, anything else is an error (C112).
+    #[test]
+    fn mapped_kind_column_bank_words_and_unknown() {
+        let st = store();
+        let t = parse("Date,Details,Amount,Type\n2026-11-01,Bus,40,Debit\n2026-11-02,Pay,500,CR\n2026-11-03,Shop,15,Refund").unwrap();
+        let mut m = guess(&t);
+        m.kind = Some(3);
+        let p = preview(&st, &t, &m, &cash(&st), "BDT").unwrap();
+        assert_eq!((p.rows[0].kind.as_str(), p.rows[1].kind.as_str()), ("expense", "income"));
+        assert!(p.rows[2].error.contains("Refund"), "{:?}", p.rows[2]);
     }
 
     /// One amount column with only positive numbers = a spending list.

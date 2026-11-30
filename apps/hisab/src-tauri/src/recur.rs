@@ -70,7 +70,9 @@ pub fn generate(store: &Store, main: &str, today: NaiveDate) -> R<usize> {
             if s(&t, "note").is_empty() {
                 t["note"] = json!(s(&r, "name"));
             }
-            let t = model::normalize(TRANSACTIONS, &t, main)?;
+            // An item that no longer validates (e.g. a currency code from an older build
+            // that isn't ISO 4217, C111) is skipped, not allowed to stop every other item.
+            let Ok(t) = model::normalize(TRANSACTIONS, &t, main) else { break };
             // Same id on every device (`rec-<item>-<date>`), so two devices generating the
             // same due item before syncing make one transaction, not two (C18). An existing
             // one (also a deleted one) is left alone.
@@ -92,7 +94,7 @@ pub fn generate(store: &Store, main: &str, today: NaiveDate) -> R<usize> {
                 upd["active"] = json!(false);
             }
             let id = s(&r, "id").to_string();
-            let upd = model::normalize(RECURRING, &upd, main)?;
+            let Ok(upd) = model::normalize(RECURRING, &upd, main) else { continue };
             store.put(RECURRING, Some(&id), &upd).map_err(|e| e.to_string())?;
         }
     }
