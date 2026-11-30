@@ -11,12 +11,13 @@ Stop: `docker compose -f dev/docker-compose.yml down`. To switch to real Neon/B2
 
 Run in the background while agents work (logs and the notify queue in `/shared/selfkitextra/locks/`; recreate that folder after a cleanup):
 
-- `thermal-guard.sh`: build/test processes always at the lowest priority; paused in cycles from 65 °C (after 10 s) until 55 °C. Hard limit (user rule): CPU >= 70 °C for 40 s stops all build/test work; still >= 70 °C 40 s later saves uncommitted work as a local `refs/wip/thermal-*` snapshot and powers off.
+- `thermal-guard.sh` (user rule 2026-11-21): CPU >= 70 °C for 2 min without a break pauses (SIGSTOP) all build/test work, incl. the Selfkit test apps; once it stays below 60 °C for 1 min everything resumes automatically. Nothing is killed, no power-off; short spikes are fine. Build/test processes always run at the lowest priority. Never touches the desktop, browsers, Claude or adb.
 - `power-guard.sh`: on battery below 30 % saves a `wip/power-*` snapshot (pushed if online), stops builds and powers off.
+- `keep-awake.sh`: every 2 min sends wake + Shift (resets the ColorOS screen timer) to every connected adb device so test phones don't sleep; never unlocks. Log `locks/keep-awake.log`.
 - `disk-guard.sh` (pauses work below 3 GB free, never deletes), `temp-log.sh` (temperature log).
 - Every guard event is written to `locks/notify/` so the lead reports it in the main chat.
 
-Start: `for s in thermal-guard power-guard disk-guard temp-log; do setsid nohup dev/$s.sh >/dev/null 2>&1 </dev/null & done`
+Start: `for s in thermal-guard power-guard disk-guard temp-log keep-awake; do setsid nohup dev/$s.sh >/dev/null 2>&1 </dev/null & done`
 
 # Idle watcher
 
