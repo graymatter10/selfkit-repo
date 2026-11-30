@@ -171,8 +171,8 @@ mod tests {
     /// with this device's lines ticked.
     fn merge(s: &Store, pick_b: &[&str]) -> Choice {
         let v = view("chrono", s).unwrap().pop().unwrap();
-        let mut fields = HashMap::new();
-        let mut lines = HashMap::new();
+        let mut fields: HashMap<String, String> = HashMap::new();
+        let mut lines: HashMap<String, BTreeSet<usize>> = HashMap::new();
         for f in &v.fields {
             fields.insert(f.key.clone(), if pick_b.contains(&f.key.as_str()) { "b" } else { "a" }.to_string());
             if let Some(ls) = &f.lines {
@@ -211,7 +211,10 @@ mod tests {
         let notes = v.fields.iter().find(|f| f.key == "notes").unwrap();
         let only_b: BTreeSet<usize> =
             notes.lines.as_ref().unwrap().iter().enumerate().filter(|(_, l)| l.tag == LineTag::Remote).map(|(i, _)| i).collect();
-        let choice = Choice::Merge { fields: HashMap::from([("text".into(), "b".into())]), lines: HashMap::from([("notes".into(), only_b)]) };
+        let choice = Choice::Merge {
+            fields: HashMap::from([("text".to_string(), "b".to_string())]),
+            lines: HashMap::from([("notes".to_string(), only_b)]),
+        };
         resolve(&a, ID, &choice).unwrap();
         let r = a.get(ID).unwrap().unwrap();
         assert_eq!((r.data["text"].as_str(), r.data["notes"].as_str()), (Some("from B"), Some("one\ntwo B")));

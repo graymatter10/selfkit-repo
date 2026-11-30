@@ -967,6 +967,8 @@ mod tests {
         let s = AppSync::new(AppSyncConfig::new("agenda", d.path(), Arc::new(secrets::MemorySecrets::default()))).unwrap();
         let mut st = s.status().await.unwrap();
         let now = time::now_ms();
+        st.unlocked = true;
+        st.running = false;
         st.last_attempt_at = Some(now - 600_000);
         st.last_ok_at = None;
         st.last_error = Some("Can't reach the server".into());
