@@ -273,6 +273,10 @@ fn prefs_set(state: State<AppState>, prefs: Value) -> Res<()> {
 /// Test hook for screenshots/automation: REFLECT_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
+    // Never in release builds: a variable left over from testing must not drive a user's app (C110).
+    if selfkit_appsync::release_build() {
+        return None;
+    }
     std::env::var("REFLECT_DEMO").ok()
 }
 

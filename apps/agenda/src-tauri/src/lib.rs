@@ -299,6 +299,10 @@ fn startup_notice(state: State<AppState>) -> Option<String> {
 /// Test hook for screenshots/automation: AGENDA_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
+    // Never in release builds: a variable left over from testing must not drive a user's app (C110).
+    if selfkit_appsync::release_build() {
+        return None;
+    }
     std::env::var("AGENDA_DEMO").ok()
 }
 
