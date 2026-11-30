@@ -287,6 +287,7 @@ pub fn estimate(spans: &[Span], night: NaiveDate, tz: i32, now: Ms, now_active: 
         .map(|s| (s.start.max(ws), s.end.min(end)))
         .filter(|(a, b)| b > a)
         .collect();
+    let real = acts.clone();
     if now_active && now >= ws && now < we {
         acts.push(((now - MIN).max(ws), now));
         acts.sort();
@@ -330,6 +331,13 @@ pub fn estimate(spans: &[Span], night: NaiveDate, tz: i32, now: Ms, now_active: 
     if let Some((_, i, j)) = best {
         let bed = gaps[i].0;
         let wake = gaps[j].1;
+        // The only use after the quiet stretch is "Dusk is open now", in the small hours
+        // (before 05:00): that's someone checking a screen in the night, not a finished
+        // night. Show it as not over yet (not cached for Reflect) instead of "woke up
+        // <now>" (L1-real-1, matches the phone).
+        if now_active && now < we && now < local(5) && !real.iter().any(|a| a.1 >= wake) {
+            return Estimate { late_use_min: late(now), activity: real, ..Estimate::empty(Status::Ongoing) };
+        }
         let quiet: Ms = gaps[i..=j].iter().map(|g| g.1 - g.0).sum();
         return Estimate {
             status: Status::Found,
@@ -903,6 +911,17 @@ mod tests {
         let e = estimate(&s, d("2026-03-10"), TZ, at("2026-03-10", "07:00"), true);
         assert_eq!(e.status, Status::Found);
         assert_eq!(e.wake, Some(at("2026-03-10", "06:59")));
+        // opening it at 04:13 with no other use since 23:00 isn't a wake-up yet (L1-real-1)
+        let e = estimate(&s, d("2026-03-10"), TZ, at("2026-03-10", "04:13"), true);
+        assert_eq!(e.status, Status::Ongoing);
+        assert_eq!(e.wake, None);
+        assert!(e.activity.iter().all(|a| a.1 <= at("2026-03-09", "23:00")));
+        // real use after the quiet stretch still counts as waking, even before 05:00
+        let mut s2 = vec![];
+        day_use(&mut s2, "2026-03-09", "19:00", "23:00");
+        s2.push(span(at("2026-03-10", "04:00"), at("2026-03-10", "04:10")));
+        let e = estimate(&merge_spans(s2), d("2026-03-10"), TZ, at("2026-03-10", "04:13"), true);
+        assert_eq!(e.status, Status::Found);
     }
 
     #[test]

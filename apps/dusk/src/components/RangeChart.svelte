@@ -13,7 +13,9 @@
   // 18:00–18:00); they were clipped at the edge before (L4-22).
   const rels = $derived(nights.flatMap((x) => [x.bed, x.wake].filter((v): v is number => v != null).map((v) => rel(v, x.tz_offset))));
   const top = $derived(Math.max(-360, Math.min(-180, ...rels.map((r) => Math.floor(r / 180) * 180))));
-  const bot = $derived(Math.min(1080, Math.max(660, ...rels.map((r) => Math.ceil(r / 60) * 60))));
+  // Past 11:00 the axis grows to the next 3-hour line, so a 13:46 wake ends above the
+  // card edge with room below it, not past the last line (L1-real-5).
+  const bot = $derived(Math.min(1080, Math.max(660, ...rels.map((r) => (r > 660 ? Math.ceil(r / 180) * 180 : 660)))));
   const y = (m: number) => ((Math.min(Math.max(m, top), bot) - top) / (bot - top)) * height;
   const n = $derived(nights.length);
   const bw = $derived(100 / Math.max(1, n));

@@ -73,7 +73,7 @@
         <div class={card}>
           <h3 class={h2}>Daily spending<span class="text-[12px] font-normal text-muted">vs {monthName(addMonths(month, -1))} ┄</span></h3>
           <Cumulative daily={tr.daily} prev={tr.daily_prev} budget={ov.budget} today={ov.days_elapsed} {cur} />
-          <p class="m-0 text-[12.5px] text-muted">{ov.days_elapsed ? `${money(ov.spent / Math.max(1, ov.days_elapsed), cur)} a day on average` : ""}{vsPrev !== null && !desktop ? ` · ${vsPrev > 0 ? "+" : ""}${vsPrev}% vs last month` : ""}</p>
+          <p class="m-0 text-[12.5px] text-muted">{(ov.avg_days ?? ov.days_elapsed) ? `${money(ov.spent / Math.max(1, ov.avg_days ?? ov.days_elapsed), cur)} a day on average` : ""}{vsPrev !== null && !desktop ? ` · ${vsPrev > 0 ? "+" : ""}${vsPrev}% vs last month` : ""}</p>
         </div>
         <div class={card}><h3 class={h2}>By category</h3><Donut data={tr.by_category_month} {cur} onpick={(id) => openHistory({ category: id, period: month === monthIso() ? "month" : "all" })} /></div>
       </div>

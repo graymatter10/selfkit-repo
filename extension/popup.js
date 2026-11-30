@@ -2,6 +2,13 @@
 'use strict';
 const api = globalThis.browser || globalThis.chrome;
 const $ = (id) => document.getElementById(id);
+// Tells the background that the popup is open: opening it moves focus away from the
+// browser window in Chromium, which must not end the session (L3-14).
+try {
+  api.runtime.connect({ name: 'popup' });
+} catch {
+  /* older browser: the grace period still covers most cases */
+}
 
 const WHY = {
   tracking: null,
@@ -33,9 +40,12 @@ function render(s) {
   const now = s.now;
   const localPause = s.pausedUntil > now;
   const tracking = s.status === 'tracking' && s.cur;
-  $('status').textContent = tracking ? s.cur.domain : WHY[s.status] || s.status;
+  // About to track (no session open yet): show the site, never a bare "tracking" (L3-14).
+  const starting = s.status === 'tracking' && !s.cur && s.domain;
+  $('status').textContent = tracking ? s.cur.domain : starting ? s.domain : WHY[s.status] || 'Starting…';
   let detail = '';
   if (tracking) detail = `Tracking for ${fmtDur(now - s.cur.start)}`;
+  else if (starting) detail = 'Tracking starts in a moment';
   else if (localPause) detail = s.pausedUntil > 8e15 ? 'Until you resume' : `Until ${fmtTime(s.pausedUntil)}`;
   else if (s.status === 'chrono-paused') detail = s.last && s.last.pausedUntil ? `Until ${fmtTime(s.last.pausedUntil)}` : 'Resume it in the Chrono app';
   $('detail').textContent = detail;

@@ -4,7 +4,7 @@ Code: `apps/dusk/src-tauri/src/model.rs` (pure, unit-tested). Debug any data fol
 
 ## Inputs
 - **Activity spans** `{start, end, tz}` (UTC ms + offset) from every device: Chrono `app_sessions` + `web_sessions` (desktop, incl. phone sessions synced from Chrono) and Dusk's own `device_use` (phone screen-on intervals). They are unioned; spans closer than 2 min join (`merge_spans`).
-- **"Now" counts as activity** while the app is open (`now_active`): opening Dusk in the morning ends the night even before the phone/agent has written its latest session.
+- **"Now" counts as activity** while the app is open (`now_active`): opening Dusk in the morning ends the night even before the phone/agent has written its latest session. Before 05:00, "Dusk is open" alone doesn't end it: if there's no other use after the quiet stretch, the night stays **not over yet** (shown as such, not written to `dusk_nights`, so Reflect doesn't count a 3-hour night) — L1-real-1, desktop now matches the phone.
 - The manual log (`sleep_log`) and, later, outside sleep sessions (`ExternalSleep`, Health Connect).
 
 ## One night

@@ -189,7 +189,21 @@ fn settings_get(state: State<AppState>) -> Res<ChronoSettings> {
 }
 
 #[tauri::command]
-fn settings_save(app: AppHandle, state: State<AppState>, settings: ChronoSettings) -> Res<ChronoSettings> {
+fn settings_save(app: AppHandle, state: State<AppState>, mut settings: ChronoSettings) -> Res<ChronoSettings> {
+    {
+        let store = state.store.lock().unwrap();
+        let shared = state.shared.lock().unwrap();
+        // A new goal counts from today's logical day as this side knows it: the page's own
+        // "today" can be stale (window open since before midnight / the day-start hour), so a
+        // goal added after midnight was judged "Kept" on the day before (L3-12b).
+        let old = ChronoSettings::load(&store).map_err(e)?;
+        let today = stats::day_to_str(engine(&store, &shared)?.today(time::now_ms()));
+        for g in settings.goals.iter_mut() {
+            if !old.goals.iter().any(|o| o.id == g.id) {
+                g.created = Some(today.clone());
+            }
+        }
+    }
     settings.save(&state.store.lock().unwrap()).map_err(e)?;
     let _ = app.emit("data-changed", ());
     Ok(settings)
@@ -305,7 +319,7 @@ async fn android_import(app: AppHandle) -> Res<Value> {
 /// Test hook for screenshots/automation: CHRONO_DEMO="…". Unset in normal use.
 #[tauri::command]
 fn dev_hooks() -> Option<String> {
-    // Release builds ignore it: a variable left from testing must not drive the app (C110).
+    // Never in release builds: a variable left over from testing must not drive a user's app (C110).
     if selfkit_appsync::release_build() {
         return None;
     }

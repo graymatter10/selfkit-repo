@@ -48,6 +48,12 @@ jobs:
         run: cargo test --no-fail-fast -p selfkit-core -p selfkit-agent
       - name: Agent native-messaging host on Windows (manifests + HKCU keys, round trip)
         run: cargo test -p selfkit-agent -- --ignored --exact install::tests::windows_native_host_round_trip
+      - name: Release guard (C109)
+        if: ${{ inputs.release }}
+        shell: bash
+        # SELFKIT_RELEASE=1 (job env) must make selfkit-appsync a release build: no test
+        # key, test server or lock auto-open even with the test features on.
+        run: cargo test -p selfkit-appsync --features test-key,lock-test --test release_guard
       - name: Agent release build
         run: cargo build --release -p selfkit-agent
       - name: App installers (Tauri NSIS)

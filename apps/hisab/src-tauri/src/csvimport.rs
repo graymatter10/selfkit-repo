@@ -420,17 +420,20 @@ pub fn preview(store: &Store, t: &Table, m: &Mapping, account: &str, main: &str)
                 err(&mut row, if raw.is_empty() { "No amount".into() } else { format!("Amount “{raw}” not understood") })
             }
         }
-        // A mapped kind column names the kind; anything else there (a typo, "Refund") is an
-        // error, not income/expense by sign (L2-29; any mapped column, not only Hisab's own
-        // format — C112).
-        if m.kind.is_some() && !kind_cell.is_empty() && !matches!(kind_cell.as_str(), "expense" | "income" | "transfer") {
+        // Hisab's own format, or a type column mapped by hand, names the kind; anything else
+        // there is a typo or an unknown word, not income by sign (L2-29, C112).
+        if (m.hisab || m.kind.is_some()) && !kind_cell.is_empty() && !matches!(kind_cell.as_str(), "expense" | "income" | "transfer") {
             row.kind.clear();
             err(&mut row, format!("Type “{}” not understood", cell(r, m.kind)));
         }
         row.note = cell(r, m.description);
         // Currency: the file's, else the main currency.
-        let cv = cell(r, m.currency).to_ascii_uppercase();
-        row.currency = if cv.len() == 3 && cv.chars().all(|c| c.is_ascii_alphabetic()) { cv } else { main.to_string() };
+        // An unknown code is a row error, never booked 1:1 (C111).
+        let cv = cell(r, m.currency).trim().to_ascii_uppercase();
+        if !cv.is_empty() && !model::known_currency(&cv) {
+            err(&mut row, format!("Currency “{}” not known", cell(r, m.currency).trim()));
+        }
+        row.currency = if cv.is_empty() || !model::known_currency(&cv) { main.to_string() } else { cv };
         // Account by name, else the chosen one.
         row.account = acct_by_name.get(&cell(r, m.account).to_lowercase()).cloned().unwrap_or_else(|| account.to_string());
         if row.kind == "transfer" {
@@ -620,6 +623,26 @@ mod tests {
         let ids = import(&st, &p.rows, "BDT", "b9").unwrap();
         let saved = model::get(&st, &ids[0]).unwrap().unwrap();
         assert_eq!(saved["splits"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// C111/C112: a hand-mapped type column and the currency column are checked too.
+    #[test]
+    fn mapped_type_and_unknown_currency_are_errors() {
+        let st = store();
+        let csv = "Date,Details,Amount,Ccy,Type\n\
+            2026-11-14,Lunch,-12.00,usd,Refund\n\
+            2026-11-14,Taxi,-5.00,TKA,expense\n\
+            2026-11-15,Salary,500.00,,income\n";
+        let t = parse(csv).unwrap();
+        let mut m = guess(&t);
+        assert_eq!(m.kind, None); // "Refund" is neither a Hisab type nor a bank word, so it isn't guessed
+        m.kind = Some(4);
+        let p = preview(&st, &t, &m, &cash(&st), "BDT").unwrap();
+        assert_eq!((p.ok, p.errors), (1, 2), "{:?}", p.rows);
+        assert!(p.rows[0].error.contains("Refund"), "{:?}", p.rows[0]);
+        assert!(p.rows[1].error.contains("TKA"), "{:?}", p.rows[1]);
+        assert_eq!((p.rows[2].kind.as_str(), p.rows[2].currency.as_str()), ("income", "BDT"));
+        assert!(model::known_currency("USD") && model::known_currency("BDT") && !model::known_currency("UDS"));
     }
 
     /// A bank statement: ';' separated, day-first dates, debit/credit columns,
